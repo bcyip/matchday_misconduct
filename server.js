@@ -2771,6 +2771,82 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ---- Team kits -----------------------------------------------------------
+  // GET /api/stats - player stats (goals, YC, RC) and team stats (GP, GF, GA, GD) from submitted
+  // match reports, for the selected season. Filters: gender (Men/Women), conference (comma list).
+  if (req.method === 'GET' && url.pathname === '/api/stats') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'Not logged in' }));
+    }
+    try {
+      const { groups, sel } = await resolveSeason(url.searchParams.get('season'));
+      const progs = sel ? sel.programs.map(p => p.toLowerCase()) : [];
+      const genderFilter = url.searchParams.get('gender') || '';
+      const confFilter = (url.searchParams.get('conference') || '').split(',').filter(Boolean);
+      const gameSql = (extra) => `
+        SELECT mrs.game_id, mrs.division_id, mrs.gender, mrs.team1_id, mrs.team1_name, mrs.team1_score,
+               mrs.team2_id, mrs.team2_name, mrs.team2_score
+        FROM match_report_scores mrs
+        WHERE mrs.game_id IN (SELECT game_id FROM schedule_games_cache WHERE LOWER(COALESCE(program_name, '')) = ANY($1))
+        ${extra}`;
+      let gameRows;
+      try { gameRows = (await pool.query(gameSql('AND NOT EXISTS (SELECT 1 FROM forfeit_flags f WHERE f.game_id = mrs.game_id)'), [progs])).rows; }
+      catch (e) { gameRows = (await pool.query(gameSql(''), [progs])).rows; } // no forfeit_flags table
+      const confOf = (divId) => { const i = divId ? DIVISION_LOOKUP[divId] : null; return i ? i.conference : null; };
+      const gameInfo = new Map();
+      const teams = new Map();
+      const addTeam = (id, name, gender, conf, gf, ga) => {
+        const key = id || name;
+        if (!teams.has(key)) teams.set(key, { team_id: id, team_name: name, gender, conference: conf, gp: 0, gf: 0, ga: 0 });
+        const t = teams.get(key);
+        t.team_name = name || t.team_name; t.gp += 1; t.gf += gf; t.ga += ga;
+        t.gender = t.gender || gender; t.conference = t.conference || conf;
+      };
+      for (const g of gameRows) {
+        const info = DIVISION_LOOKUP[g.division_id];
+        const gender = g.gender || (info && info.gender) || null;
+        const conf = confOf(g.division_id);
+        if (genderFilter && gender !== genderFilter) continue;
+        if (confFilter.length && !confFilter.includes(conf)) continue;
+        gameInfo.set(g.game_id, { gender, conf });
+        const s1 = parseInt(g.team1_score, 10) || 0, s2 = parseInt(g.team2_score, 10) || 0;
+        addTeam(g.team1_id, g.team1_name, gender, conf, s1, s2);
+        addTeam(g.team2_id, g.team2_name, gender, conf, s2, s1);
+      }
+      const players = new Map();
+      const ids = [...gameInfo.keys()];
+      if (ids.length) {
+        const er = await pool.query(
+          `SELECT game_id, team_id, team_name, profile_id, name, event_type, reason
+             FROM match_report_entries WHERE game_id = ANY($1) AND person_type = 'player'`, [ids]);
+        for (const e of er.rows) {
+          const key = (e.profile_id || e.name) + '|' + (e.team_id || '');
+          if (!players.has(key)) players.set(key, { profile_id: e.profile_id, name: e.name, team_id: e.team_id, team_name: e.team_name, conference: gameInfo.get(e.game_id).conf, gender: gameInfo.get(e.game_id).gender, goals: 0, yc: 0, rc: 0, og: 0 });
+          const p = players.get(key);
+          if (e.event_type === 'Goal') { if (e.reason === 'Own Goal') p.og += 1; else p.goals += 1; }
+          else if (e.event_type === 'Yellow Card') p.yc += 1;
+          else if (e.event_type === 'Red Card') p.rc += 1;
+        }
+      }
+      const conferences = [...new Set(Object.values(DIVISION_LOOKUP).map(d => d.conference).filter(Boolean))].sort();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        seasons: groups.map(g => ({ key: g.key, label: g.label, code: g.code, tournament: g.tournament })),
+        season: sel ? sel.key : null,
+        conferences,
+        games: gameInfo.size,
+        players: [...players.values()],
+        teams: [...teams.values()].map(t => ({ ...t, gd: t.gf - t.ga })),
+      }));
+    } catch (err) {
+      console.error('[api/stats] Error:', err.message);
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return;
+  }
+
   // GET /api/seasons - the seasons the admin console can switch between, plus the default.
   if (req.method === 'GET' && url.pathname === '/api/seasons') {
     const session = await getSession(cookies.admin_session);
@@ -3055,6 +3131,24 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(injectTournamentConfig(data));
+    });
+    return;
+  }
+
+  // GET /stats — player and team stats page. Same auth gate as the main page.
+  if (req.method === 'GET' && url.pathname === '/stats') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) {
+      res.writeHead(302, { Location: '/oauth/login' });
+      return res.end();
+    }
+    fs.readFile(path.join(__dirname, 'stats.html'), 'utf8', (err, data) => {
+      if (err) {
+        res.writeHead(404);
+        return res.end('stats.html not found — make sure it is in the same folder as server.js');
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(data);
     });
     return;
   }

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>USCCS Admin Console — Stats</title>
+  <style>
+    :root { --navy: #11213F; --gold: #E7C247; --bg: #F4F6FA; --border: #E1E5EC; --gray: #5A6472; --danger: #C0392B; }
+    body { font-family: -apple-system, sans-serif; background: var(--bg); margin: 0; color: #1a1a1a; }
+    header { background: var(--navy); color: var(--gold); padding: 14px 20px; font-weight: 700; font-size: 17px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    header a { color: #6BC4E8; text-decoration: none; font-size: 13px; font-weight: 600; }
+    main { max-width: 1300px; margin: 0 auto; padding: 24px; }
+    .card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 18px; }
+    .muted { color: var(--gray); font-size: 13px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field > label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--gray); }
+    .field select, .field input[type=text] { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13.5px; min-width: 150px; }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .seg button { padding: 8px 14px; font-size: 13px; border: 0; background: #fff; color: var(--gray); cursor: pointer; border-right: 1px solid var(--border); }
+    .seg button:last-child { border-right: 0; }
+    .seg button.on { background: var(--navy); color: #fff; font-weight: 700; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { padding: 7px 12px; font-size: 13px; border: 1px solid var(--border); border-radius: 16px; background: #fff; color: var(--gray); cursor: pointer; }
+    .chip.on { background: var(--navy); color: #fff; border-color: var(--navy); font-weight: 700; }
+    .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } main { padding: 14px; } }
+    h2 { margin: 0 0 4px; font-size: 16px; color: var(--navy); }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--gray); padding: 8px; border-bottom: 2px solid var(--border); white-space: nowrap; cursor: pointer; user-select: none; }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    th.sorted::after { content: ' ▼'; font-size: 9px; }
+    th.sorted.asc::after { content: ' ▲'; }
+    td { padding: 8px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+    td.rank { color: var(--gray); width: 28px; }
+    .sub { color: var(--gray); font-size: 12px; }
+    .pill { display: inline-block; min-width: 20px; text-align: center; padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 700; }
+    .yc { background: #FDF0DD; color: #8A6210; }
+    .rc { background: #FBEAE8; color: var(--danger); }
+    .zero { color: #B5BCC8; }
+    .pos { color: #1F7A4D; font-weight: 700; } .neg { color: var(--danger); font-weight: 700; }
+    .err-box { background: #FBEAE8; color: var(--danger); padding: 10px 14px; border-radius: 6px; font-size: 13px; }
+    .scroll { max-height: 72vh; overflow-y: auto; }
+    .scroll th { position: sticky; top: 0; background: #fff; }
+  </style>
+</head>
+<body>
+<header>
+  <span>USCCS Admin Console — Stats</span>
+  <span style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+    <a href="/">← Misconduct Review</a>
+    <a href="/match-reports">Match Reports</a>
+    <a href="/kits">Team Kits</a>
+    <a href="/oauth/logout">Log out</a>
+  </span>
+</header>
+<main>
+  <div class="card">
+    <div class="filters">
+      <div class="field"><label for="seasonSel">Season</label><select id="seasonSel" onchange="onSeasonChange(this.value)"></select></div>
+      <div class="field"><label>Gender</label>
+        <div class="seg" id="genderSeg">
+          <button data-g="" class="on" onclick="setGender('')">All</button>
+          <button data-g="Men" onclick="setGender('Men')">Men</button>
+          <button data-g="Women" onclick="setGender('Women')">Women</button>
+        </div>
+      </div>
+      <div class="field"><label>Conference</label><div class="chips" id="confChips"></div></div>
+      <div class="field"><label for="searchBox">Search</label><input type="text" id="searchBox" placeholder="Player or team" oninput="render()" /></div>
+    </div>
+    <div class="muted" id="summary" style="margin-top:10px;"></div>
+  </div>
+  <div id="errBox"></div>
+  <div class="cols">
+    <div class="card">
+      <h2>Players</h2>
+      <div class="sub">Goals exclude own goals. Players only (not staff cards).</div>
+      <div class="scroll"><table id="playerTable"></table></div>
+    </div>
+    <div class="card">
+      <h2>Teams</h2>
+      <div class="sub">From submitted match reports. GF/GA = goals for/against, GD = difference.</div>
+      <div class="scroll"><table id="teamTable"></table></div>
+    </div>
+  </div>
+</main>
+<script>
+  const SEASON_STORE = 'usccsSeason'; // shared by every admin page
+  let data = { players: [], teams: [], conferences: [] };
+  let gender = '';
+  let confSel = new Set();
+  let seasonKey = '';
+  let pSort = { k: 'goals', dir: -1 }, tSort = { k: 'gd', dir: -1 };
+
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+  function onSeasonChange(key) {
+    try { localStorage.setItem(SEASON_STORE, key); } catch (e) {}
+    seasonKey = key; load();
+  }
+  function setGender(g) {
+    gender = g;
+    document.querySelectorAll('#genderSeg button').forEach(b => b.classList.toggle('on', b.dataset.g === g));
+    load();
+  }
+  function toggleConf(c) {
+    if (confSel.has(c)) confSel.delete(c); else confSel.add(c);
+    renderChips(); load();
+  }
+  function renderChips() {
+    document.getElementById('confChips').innerHTML = data.conferences.map(c =>
+      `<button type="button" class="chip${confSel.has(c) ? ' on' : ''}" onclick="toggleConf('${esc(c)}')">${esc(c)}</button>`).join('')
+      || '<span class="muted">—</span>';
+  }
+
+  async function load() {
+    const params = new URLSearchParams();
+    if (!seasonKey) { try { seasonKey = localStorage.getItem(SEASON_STORE) || ''; } catch (e) {} }
+    if (seasonKey) params.set('season', seasonKey);
+    if (gender) params.set('gender', gender);
+    if (confSel.size) params.set('conference', [...confSel].join(','));
+    try {
+      const res = await fetch('/api/stats?' + params);
+      if (res.status === 401) { location.href = '/oauth/login'; return; }
+      const d = await res.json();
+      if (d.error) throw new Error(d.error);
+      data = d; seasonKey = d.season || seasonKey;
+      document.getElementById('seasonSel').innerHTML = (d.seasons || []).map(s => `<option value="${esc(s.key)}"${s.key === d.season ? ' selected' : ''}>${esc(s.label)}</option>`).join('');
+      document.getElementById('errBox').innerHTML = '';
+      renderChips(); render();
+    } catch (e) {
+      document.getElementById('errBox').innerHTML = `<div class="err-box">Could not load stats: ${esc(e.message)}</div>`;
+    }
+  }
+
+  function sortBy(table, k) {
+    const s = table === 'p' ? pSort : tSort;
+    if (s.k === k) s.dir = -s.dir; else { s.k = k; s.dir = (k === 'name' || k === 'team_name' || k === 'team') ? 1 : -1; }
+    render();
+  }
+  function cmp(s, tieKeys) {
+    return (a, b) => {
+      const x = a[s.k], y = b[s.k];
+      const c = (typeof x === 'string' || typeof y === 'string') ? String(x || '').localeCompare(String(y || '')) : (x - y);
+      if (c) return c * s.dir;
+      for (const k of tieKeys) { const d = (typeof a[k] === 'string') ? String(a[k]).localeCompare(String(b[k])) : (b[k] - a[k]); if (d) return d; }
+      return 0;
+    };
+  }
+  function th(table, s, k, label, num) {
+    return `<th class="${num ? 'num ' : ''}${s.k === k ? 'sorted' + (s.dir > 0 ? ' asc' : '') : ''}" onclick="sortBy('${table}','${k}')">${label}</th>`;
+  }
+  const pill = (n, cls) => `<span class="pill ${n ? cls : 'zero'}">${n}</span>`;
+
+  function render() {
+    const q = document.getElementById('searchBox').value.trim().toLowerCase();
+    const hit = (...v) => !q || v.some(x => String(x || '').toLowerCase().includes(q));
+    const players = data.players.filter(p => hit(p.name, p.team_name)).sort(cmp(pSort, ['goals', 'rc', 'yc', 'name']));
+    const teams = data.teams.filter(t => hit(t.team_name)).sort(cmp(tSort, ['gf', 'team_name']));
+
+    document.getElementById('summary').textContent =
+      `${data.games || 0} games · ${data.teams.length} teams · ${data.players.length} players with a goal or card`;
+
+    document.getElementById('playerTable').innerHTML =
+      `<thead><tr><th></th>${th('p', pSort, 'name', 'Player')}${th('p', pSort, 'team_name', 'Team')}${th('p', pSort, 'goals', 'Goals', 1)}${th('p', pSort, 'yc', 'YC', 1)}${th('p', pSort, 'rc', 'RC', 1)}</tr></thead><tbody>` +
+      (players.map((p, i) => `<tr><td class="rank">${i + 1}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(p.team_name)}${p.conference ? ` <span class="sub">${esc(p.conference)}</span>` : ''}</td><td class="num"><strong>${p.goals}</strong>${p.og ? ` <span class="sub" title="Own goals">(${p.og} OG)</span>` : ''}</td><td class="num">${pill(p.yc, 'yc')}</td><td class="num">${pill(p.rc, 'rc')}</td></tr>`).join('')
+        || '<tr><td colspan="6" class="muted">No goals or cards match these filters.</td></tr>') + '</tbody>';
+
+    document.getElementById('teamTable').innerHTML =
+      `<thead><tr><th></th>${th('t', tSort, 'team_name', 'Team')}${th('t', tSort, 'gp', 'GP', 1)}${th('t', tSort, 'gf', 'GF', 1)}${th('t', tSort, 'ga', 'GA', 1)}${th('t', tSort, 'gd', 'GD', 1)}</tr></thead><tbody>` +
+      (teams.map((t, i) => `<tr><td class="rank">${i + 1}</td><td><strong>${esc(t.team_name)}</strong>${t.conference ? ` <span class="sub">${esc(t.conference)}${t.gender ? ' · ' + esc(t.gender) : ''}</span>` : ''}</td><td class="num">${t.gp}</td><td class="num">${t.gf}</td><td class="num">${t.ga}</td><td class="num ${t.gd > 0 ? 'pos' : t.gd < 0 ? 'neg' : ''}">${t.gd > 0 ? '+' : ''}${t.gd}</td></tr>`).join('')
+        || '<tr><td colspan="6" class="muted">No reports match these filters.</td></tr>') + '</tbody>';
+  }
+
+  load();
+</script>
+</body>
+</html>
