@@ -25,7 +25,8 @@
     .chip.on { background: var(--navy); color: #fff; border-color: var(--navy); font-weight: 700; }
     .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
     @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } main { padding: 14px; } }
-    h2 { margin: 0 0 4px; font-size: 16px; color: var(--navy); }
+    h2 { margin: 0 0 4px; font-size: 18px; color: var(--navy); }
+    h3 { margin: 16px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--gray); }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; }
     th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--gray); padding: 8px; border-bottom: 2px solid var(--border); white-space: nowrap; cursor: pointer; user-select: none; }
     th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -40,7 +41,7 @@
     .zero { color: #B5BCC8; }
     .pos { color: #1F7A4D; font-weight: 700; } .neg { color: var(--danger); font-weight: 700; }
     .err-box { background: #FBEAE8; color: var(--danger); padding: 10px 14px; border-radius: 6px; font-size: 13px; }
-    .scroll { max-height: 72vh; overflow-y: auto; }
+    .scroll { max-height: 46vh; overflow-y: auto; }
     .scroll th { position: sticky; top: 0; background: #fff; }
   </style>
 </head>
@@ -58,13 +59,6 @@
   <div class="card">
     <div class="filters">
       <div class="field"><label for="seasonSel">Season</label><select id="seasonSel" onchange="onSeasonChange(this.value)"></select></div>
-      <div class="field"><label>Gender</label>
-        <div class="seg" id="genderSeg">
-          <button data-g="" class="on" onclick="setGender('')">All</button>
-          <button data-g="Men" onclick="setGender('Men')">Men</button>
-          <button data-g="Women" onclick="setGender('Women')">Women</button>
-        </div>
-      </div>
       <div class="field"><label>Conference</label><div class="chips" id="confChips"></div></div>
       <div class="field"><label for="searchBox">Search</label><input type="text" id="searchBox" placeholder="Player or team" oninput="render()" /></div>
     </div>
@@ -72,36 +66,22 @@
   </div>
   <div id="errBox"></div>
   <div class="cols">
-    <div class="card">
-      <h2>Players</h2>
-      <div class="sub">Goals exclude own goals. Players only (not staff cards).</div>
-      <div class="scroll"><table id="playerTable"></table></div>
-    </div>
-    <div class="card">
-      <h2>Teams</h2>
-      <div class="sub">From submitted match reports. GF/GA = goals for/against, GD = difference.</div>
-      <div class="scroll"><table id="teamTable"></table></div>
-    </div>
+    <div id="colMen"></div>
+    <div id="colWomen"></div>
   </div>
 </main>
 <script>
   const SEASON_STORE = 'usccsSeason'; // shared by every admin page
   let data = { players: [], teams: [], conferences: [] };
-  let gender = '';
   let confSel = new Set();
   let seasonKey = '';
-  let pSort = { k: 'goals', dir: -1 }, tSort = { k: 'gd', dir: -1 };
+  const pSort = { k: 'goals', dir: -1 }, tSort = { k: 'gd', dir: -1 }; // shared by both columns
 
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
   function onSeasonChange(key) {
     try { localStorage.setItem(SEASON_STORE, key); } catch (e) {}
     seasonKey = key; load();
-  }
-  function setGender(g) {
-    gender = g;
-    document.querySelectorAll('#genderSeg button').forEach(b => b.classList.toggle('on', b.dataset.g === g));
-    load();
   }
   function toggleConf(c) {
     if (confSel.has(c)) confSel.delete(c); else confSel.add(c);
@@ -117,7 +97,6 @@
     const params = new URLSearchParams();
     if (!seasonKey) { try { seasonKey = localStorage.getItem(SEASON_STORE) || ''; } catch (e) {} }
     if (seasonKey) params.set('season', seasonKey);
-    if (gender) params.set('gender', gender);
     if (confSel.size) params.set('conference', [...confSel].join(','));
     try {
       const res = await fetch('/api/stats?' + params);
@@ -152,24 +131,33 @@
   }
   const pill = (n, cls) => `<span class="pill ${n ? cls : 'zero'}">${n}</span>`;
 
+  function section(title, gender, players, teams) {
+    const pRows = players.map((p, i) => `<tr><td class="rank">${i + 1}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(p.team_name)}${p.conference ? ` <span class="sub">${esc(p.conference)}</span>` : ''}</td><td class="num"><strong>${p.goals}</strong>${p.og ? ` <span class="sub" title="Own goals">(${p.og} OG)</span>` : ''}</td><td class="num">${pill(p.yc, 'yc')}</td><td class="num">${pill(p.rc, 'rc')}</td></tr>`).join('')
+      || '<tr><td colspan="6" class="muted">No goals or cards match these filters.</td></tr>';
+    const tRows = teams.map((t, i) => `<tr><td class="rank">${i + 1}</td><td><strong>${esc(t.team_name)}</strong>${t.conference ? ` <span class="sub">${esc(t.conference)}</span>` : ''}</td><td class="num">${t.gp}</td><td class="num">${t.gf}</td><td class="num">${t.ga}</td><td class="num ${t.gd > 0 ? 'pos' : t.gd < 0 ? 'neg' : ''}">${t.gd > 0 ? '+' : ''}${t.gd}</td></tr>`).join('')
+      || '<tr><td colspan="6" class="muted">No reports match these filters.</td></tr>';
+    return `<div class="card">
+      <h2>${title}</h2>
+      <div class="sub">${teams.length} teams · ${players.length} players with a goal or card</div>
+      <h3>Players</h3>
+      <div class="scroll"><table><thead><tr><th></th>${th('p', pSort, 'name', 'Player')}${th('p', pSort, 'team_name', 'Team')}${th('p', pSort, 'goals', 'Goals', 1)}${th('p', pSort, 'yc', 'YC', 1)}${th('p', pSort, 'rc', 'RC', 1)}</tr></thead><tbody>${pRows}</tbody></table></div>
+      <h3>Teams</h3>
+      <div class="scroll"><table><thead><tr><th></th>${th('t', tSort, 'team_name', 'Team')}${th('t', tSort, 'gp', 'GP', 1)}${th('t', tSort, 'gf', 'GF', 1)}${th('t', tSort, 'ga', 'GA', 1)}${th('t', tSort, 'gd', 'GD', 1)}</tr></thead><tbody>${tRows}</tbody></table></div>
+    </div>`;
+  }
+
   function render() {
     const q = document.getElementById('searchBox').value.trim().toLowerCase();
     const hit = (...v) => !q || v.some(x => String(x || '').toLowerCase().includes(q));
-    const players = data.players.filter(p => hit(p.name, p.team_name)).sort(cmp(pSort, ['goals', 'rc', 'yc', 'name']));
-    const teams = data.teams.filter(t => hit(t.team_name)).sort(cmp(tSort, ['gf', 'team_name']));
-
-    document.getElementById('summary').textContent =
-      `${data.games || 0} games · ${data.teams.length} teams · ${data.players.length} players with a goal or card`;
-
-    document.getElementById('playerTable').innerHTML =
-      `<thead><tr><th></th>${th('p', pSort, 'name', 'Player')}${th('p', pSort, 'team_name', 'Team')}${th('p', pSort, 'goals', 'Goals', 1)}${th('p', pSort, 'yc', 'YC', 1)}${th('p', pSort, 'rc', 'RC', 1)}</tr></thead><tbody>` +
-      (players.map((p, i) => `<tr><td class="rank">${i + 1}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(p.team_name)}${p.conference ? ` <span class="sub">${esc(p.conference)}</span>` : ''}</td><td class="num"><strong>${p.goals}</strong>${p.og ? ` <span class="sub" title="Own goals">(${p.og} OG)</span>` : ''}</td><td class="num">${pill(p.yc, 'yc')}</td><td class="num">${pill(p.rc, 'rc')}</td></tr>`).join('')
-        || '<tr><td colspan="6" class="muted">No goals or cards match these filters.</td></tr>') + '</tbody>';
-
-    document.getElementById('teamTable').innerHTML =
-      `<thead><tr><th></th>${th('t', tSort, 'team_name', 'Team')}${th('t', tSort, 'gp', 'GP', 1)}${th('t', tSort, 'gf', 'GF', 1)}${th('t', tSort, 'ga', 'GA', 1)}${th('t', tSort, 'gd', 'GD', 1)}</tr></thead><tbody>` +
-      (teams.map((t, i) => `<tr><td class="rank">${i + 1}</td><td><strong>${esc(t.team_name)}</strong>${t.conference ? ` <span class="sub">${esc(t.conference)}${t.gender ? ' · ' + esc(t.gender) : ''}</span>` : ''}</td><td class="num">${t.gp}</td><td class="num">${t.gf}</td><td class="num">${t.ga}</td><td class="num ${t.gd > 0 ? 'pos' : t.gd < 0 ? 'neg' : ''}">${t.gd > 0 ? '+' : ''}${t.gd}</td></tr>`).join('')
-        || '<tr><td colspan="6" class="muted">No reports match these filters.</td></tr>') + '</tbody>';
+    const build = (g) => ({
+      players: data.players.filter(p => p.gender === g && hit(p.name, p.team_name)).sort(cmp(pSort, ['goals', 'rc', 'yc', 'name'])),
+      teams: data.teams.filter(t => t.gender === g && hit(t.team_name)).sort(cmp(tSort, ['gf', 'team_name'])),
+    });
+    const men = build('Men'), women = build('Women');
+    document.getElementById('colMen').innerHTML = section('Men', 'Men', men.players, men.teams);
+    document.getElementById('colWomen').innerHTML = section('Women', 'Women', women.players, women.teams);
+    const unassigned = data.teams.filter(t => t.gender !== 'Men' && t.gender !== 'Women').length;
+    document.getElementById('summary').textContent = `${data.games || 0} games` + (unassigned ? ` · ${unassigned} team(s) without a gender are not shown` : '');
   }
 
   load();
