@@ -2794,35 +2794,58 @@ const server = http.createServer(async (req, res) => {
       try { gameRows = (await pool.query(gameSql('AND NOT EXISTS (SELECT 1 FROM forfeit_flags f WHERE f.game_id = mrs.game_id)'), [progs])).rows; }
       catch (e) { gameRows = (await pool.query(gameSql(''), [progs])).rows; } // no forfeit_flags table
       const confOf = (divId) => { const i = divId ? DIVISION_LOOKUP[divId] : null; return i ? i.conference : null; };
-      const gameInfo = new Map();
+      // A team's conference is the same in every season, but tournament games sit in tournament
+      // divisions that have no conference. So learn each team's conference from its regular-season
+      // games (division -> conference) and look tournament teams up by name + gender.
+      const norm = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const confByName = new Map();
+      const nameRows = await pool.query(`
+        SELECT DISTINCT division_id, gender, team_name FROM (
+          SELECT division_id, gender, home_team AS team_name FROM schedule_games_cache
+          UNION SELECT division_id, gender, away_team FROM schedule_games_cache
+        ) t WHERE team_name IS NOT NULL AND division_id IS NOT NULL`);
+      for (const r of nameRows.rows) {
+        const c = confOf(r.division_id);
+        if (!c) continue;
+        const info = DIVISION_LOOKUP[r.division_id];
+        confByName.set(norm(r.team_name) + '|' + (r.gender || (info && info.gender) || ''), c);
+      }
+      const teamConf = (divId, name, gender) => confOf(divId) || confByName.get(norm(name) + '|' + (gender || '')) || null;
       const teams = new Map();
-      const addTeam = (id, name, gender, conf, gf, ga) => {
+      const gameGender = new Map();
+      const addTeam = (id, name, gender, divId, gf, ga) => {
         const key = id || name;
-        if (!teams.has(key)) teams.set(key, { team_id: id, team_name: name, gender, conference: conf, gp: 0, gf: 0, ga: 0 });
+        if (!teams.has(key)) teams.set(key, { team_id: id, team_name: name, gender, conference: teamConf(divId, name, gender), gp: 0, gf: 0, ga: 0 });
         const t = teams.get(key);
         t.team_name = name || t.team_name; t.gp += 1; t.gf += gf; t.ga += ga;
-        t.gender = t.gender || gender; t.conference = t.conference || conf;
+        t.gender = t.gender || gender;
+        if (!t.conference) t.conference = teamConf(divId, name, gender);
       };
       for (const g of gameRows) {
         const info = DIVISION_LOOKUP[g.division_id];
         const gender = g.gender || (info && info.gender) || null;
-        const conf = confOf(g.division_id);
         if (genderFilter && gender !== genderFilter) continue;
-        if (confFilter.length && !confFilter.includes(conf)) continue;
-        gameInfo.set(g.game_id, { gender, conf });
+        gameGender.set(g.game_id, gender);
         const s1 = parseInt(g.team1_score, 10) || 0, s2 = parseInt(g.team2_score, 10) || 0;
-        addTeam(g.team1_id, g.team1_name, gender, conf, s1, s2);
-        addTeam(g.team2_id, g.team2_name, gender, conf, s2, s1);
+        addTeam(g.team1_id, g.team1_name, gender, g.division_id, s1, s2);
+        addTeam(g.team2_id, g.team2_name, gender, g.division_id, s2, s1);
       }
+      // Conference filter applies to each TEAM (a game between a West and an East team still
+      // counts toward the West team's stats when West is selected).
+      const keepConf = (c) => !confFilter.length || confFilter.includes(c);
+      const keptTeams = [...teams.values()].filter(t => keepConf(t.conference));
+      const confByTeamId = new Map([...teams.values()].map(t => [t.team_id, t.conference]));
       const players = new Map();
-      const ids = [...gameInfo.keys()];
+      const ids = [...gameGender.keys()];
       if (ids.length) {
         const er = await pool.query(
           `SELECT game_id, team_id, team_name, profile_id, name, event_type, reason
              FROM match_report_entries WHERE game_id = ANY($1) AND person_type = 'player'`, [ids]);
         for (const e of er.rows) {
+          const conf = confByTeamId.get(e.team_id) || null;
+          if (!keepConf(conf)) continue;
           const key = (e.profile_id || e.name) + '|' + (e.team_id || '');
-          if (!players.has(key)) players.set(key, { profile_id: e.profile_id, name: e.name, team_id: e.team_id, team_name: e.team_name, conference: gameInfo.get(e.game_id).conf, gender: gameInfo.get(e.game_id).gender, goals: 0, yc: 0, rc: 0, og: 0 });
+          if (!players.has(key)) players.set(key, { profile_id: e.profile_id, name: e.name, team_id: e.team_id, team_name: e.team_name, conference: conf, gender: gameGender.get(e.game_id), goals: 0, yc: 0, rc: 0, og: 0 });
           const p = players.get(key);
           if (e.event_type === 'Goal') { if (e.reason === 'Own Goal') p.og += 1; else p.goals += 1; }
           else if (e.event_type === 'Yellow Card') p.yc += 1;
@@ -2835,9 +2858,9 @@ const server = http.createServer(async (req, res) => {
         seasons: groups.map(g => ({ key: g.key, label: g.label, code: g.code, tournament: g.tournament })),
         season: sel ? sel.key : null,
         conferences,
-        games: gameInfo.size,
+        games: gameGender.size,
         players: [...players.values()],
-        teams: [...teams.values()].map(t => ({ ...t, gd: t.gf - t.ga })),
+        teams: keptTeams.map(t => ({ ...t, gd: t.gf - t.ga })),
       }));
     } catch (err) {
       console.error('[api/stats] Error:', err.message);
