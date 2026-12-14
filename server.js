@@ -1888,6 +1888,31 @@ const server = http.createServer(async (req, res) => {
         entriesByGameId.get(e.game_id).push(e);
       }
 
+      // Assists / clean sheets submitted by team managers (stat-entry app) join the box score as extra
+      // entries. One line per player per team: assists carry a count, clean sheets the share played.
+      if (reportedGameIds.length > 0) {
+        try {
+          const sr = await pool.query(
+            'SELECT game_id, team_id, team_name, player_name, stat_type, value FROM game_team_stats WHERE game_id = ANY($1) ORDER BY id ASC',
+            [reportedGameIds]);
+          const merged = new Map();
+          for (const x of sr.rows) {
+            const k = [x.game_id, x.team_id, x.stat_type, x.player_name].join('|');
+            const cur = merged.get(k) || { game_id: x.game_id, team_id: x.team_id, team_name: x.team_name, person_type: 'player', name: x.player_name,
+              event_type: x.stat_type, minute: null, reason: null, supplemental_report: null, count: 0, share: 0 };
+            cur.count += 1; cur.share += Number(x.value) || 0;
+            merged.set(k, cur);
+          }
+          for (const e of merged.values()) {
+            e.share = Math.round(Math.min(e.share, 1) * 100) / 100;
+            if (!entriesByGameId.has(e.game_id)) entriesByGameId.set(e.game_id, []);
+            entriesByGameId.get(e.game_id).push(e);
+          }
+        } catch (err) {
+          if (!/game_team_stats/.test(err.message)) console.error('[match-reports] Could not read game_team_stats:', err.message);
+        }
+      }
+
       // Admin-entered scores for games with no submitted report yet.
       let manualByGameId = new Map();
       try {

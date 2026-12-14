@@ -469,12 +469,12 @@
         (r.team1_score != null && r.team2_score != null) ? r.team1_score + ' - ' + r.team2_score : '',
       ];
       const url = r.game_id ? 'https://octopus-app-ilp92.ondigitalocean.app/?game=' + encodeURIComponent(r.game_id) : '';
-      const rank = e => e.event_type === 'Goal' ? 0 : 1;
+      const rank = e => e.event_type === 'Goal' ? 0 : e.event_type === 'Assist' ? 2 : e.event_type === 'Clean Sheet' ? 3 : 1;
       const ev = (r.entries || []).slice().sort((a, b) => (a.minute == null ? 999 : a.minute) - (b.minute == null ? 999 : b.minute) || rank(a) - rank(b));
       if (!ev.length) lines.push([...base, '', '', '', '', '', url].map(q).join(','));
       for (const e of ev) {
         lines.push([...base, e.team_name || (e.team_id === r.team1_id ? r.team1_name : e.team_id === r.team2_id ? r.team2_name : ''),
-          e.event_type || '', e.name || '', e.minute != null ? e.minute : '', e.reason || '', url].map(q).join(','));
+          e.event_type || '', e.name || '', e.minute != null ? e.minute : '', e.reason || (e.event_type === 'Assist' ? 'x' + e.count : e.event_type === 'Clean Sheet' ? Math.round(e.share * 100) + '%' : ''), url].map(q).join(','));
       }
     }
     downloadCsv(lines, 'box-scores-' + new Date().toISOString().slice(0, 10) + '.csv');
@@ -1106,13 +1106,19 @@
       ' — Final: ' + scoreText(r);
 
     const eventLine = (e) => {
+      if (e.event_type === 'Assist' || e.event_type === 'Clean Sheet') {
+        const isA = e.event_type === 'Assist';
+        const note = isA ? (e.count > 1 ? ' ×' + e.count : '') : (e.share < 1 ? ' (' + Math.round(e.share * 100) + '%)' : '');
+        return `<div class="box-score-event"><span>${isA ? '🅰️' : '🧤'}</span><span>${escapeHtml(e.name)}${note} <span class="muted" style="font-size:12px;">— ${isA ? 'Assist' : 'Clean sheet'}</span></span></div>`;
+      }
       const icon = e.event_type === 'Goal' ? '⚽' : e.event_type === 'Red Card' ? '🟥' : '🟨';
       const minute = e.minute != null ? e.minute + "'" : '';
       const reason = (e.event_type !== 'Goal' && e.reason) ? ' — ' + escapeHtml(e.reason) : (e.reason === 'Own Goal' ? ' (Own Goal)' : '');
       return `<div class="box-score-event"><span>${icon}</span><span>${escapeHtml(e.name)}${reason}</span>${minute ? `<span class="muted" style="margin-left:auto;">${minute}</span>` : ''}</div>`;
     };
 
-    const entries = r.entries || [];
+    const statRank = e => e.event_type === 'Assist' ? 1 : e.event_type === 'Clean Sheet' ? 2 : 0;
+    const entries = (r.entries || []).slice().sort((a, b) => statRank(a) - statRank(b)); // stable: goals/cards keep minute order
     const homeEvents = entries.filter(e => e.team_id === r.team1_id);
     const awayEvents = entries.filter(e => e.team_id === r.team2_id);
 
