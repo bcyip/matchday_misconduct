@@ -153,6 +153,7 @@
     <a href="/">← Misconduct Review</a>
     <a href="/kits">Team Kits</a>
     <a href="/stats">Stats</a>
+    <a href="/schedule-changes">Schedule Changes</a>
     <a href="/tournament" id="tournamentNavLink" style="display:none;">Tournament Setup</a>
     <a href="/oauth/logout">Log out</a>
   </span>
@@ -825,13 +826,20 @@
   // stale because SportsEngine reused its ID for a rescheduled game (the
   // flag was pinned to the original start time) - the flag itself is kept
   // server-side as history, so this just tells admins it happened.
+  function rescheduledNoteHtml(r) {
+    if (!r.rescheduled_since_report || !r.scheduled_start_time) return '';
+    const when = new Date(r.scheduled_start_time).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'short', timeStyle: 'short' }) + ' ET';
+    return `<div style="font-size:10.5px; margin-top:3px; color:#8A6210; font-weight:700;">Schedule now shows ${escapeHtml(when)} - report, cards &amp; suspensions kept</div>`;
+  }
+
   function previousForfeitNoteHtml(r) {
-    if (!r.previous_forfeit) return '';
+    const resched = rescheduledNoteHtml(r);
+    if (!r.previous_forfeit) return resched;
     const label = r.previous_forfeit.reason ? r.previous_forfeit.reason.charAt(0).toUpperCase() + r.previous_forfeit.reason.slice(1) : 'Flagged';
     const when = r.previous_forfeit.original_start_time
       ? new Date(r.previous_forfeit.original_start_time).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'short', timeStyle: 'short' }) + ' ET'
       : 'earlier date';
-    return `<div class="muted" style="font-size:10.5px; margin-top:3px;">Rescheduled - previously ${escapeHtml(label)} (${escapeHtml(when)})</div>`;
+    return resched + `<div class="muted" style="font-size:10.5px; margin-top:3px;">Rescheduled - previously ${escapeHtml(label)} (${escapeHtml(when)})</div>`;
   }
 
   function actionsHtml(r, compact) {

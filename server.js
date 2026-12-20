@@ -88,6 +88,22 @@ const RIBBON_SYNC_DAYS_BACK = 6;
 const RIBBON_SYNC_DAYS_FORWARD = 3;
 
 // ---------------------------------------------------------------------------
+// SEASON SYNC - preloads a whole season's schedule (past AND future) and keeps it fresh.
+//   SEASON_SYNC_START / SEASON_SYNC_END   Eastern dates, e.g. 2027-01-15 / 2027-04-18 (off when unset)
+//   SEASON_SYNC_PROGRAMS                  comma list matched against program_name (default 'Men SP 2027,Women SP 2027')
+//   SEASON_SYNC_INTERVAL_MINUTES          how often the whole season is re-read (default 360 = 4x/day)
+//   SEASON_SYNC_END_PAD_DAYS              also read this many days past the end so games rescheduled
+//                                         after the season ends are still followed (default 30)
+// Every run compares what SportsEngine returns with what we have stored, records each change in
+// schedule_game_changes, and flags games that vanished from SportsEngine (se_missing) - it never deletes.
+const SEASON_SYNC_START = (process.env.SEASON_SYNC_START || '').trim();
+const SEASON_SYNC_END = (process.env.SEASON_SYNC_END || '').trim();
+const SEASON_SYNC_PROGRAMS = (process.env.SEASON_SYNC_PROGRAMS || 'Men SP 2027,Women SP 2027').split(',').map(x => x.trim()).filter(Boolean);
+const SEASON_SYNC_INTERVAL_MINUTES = parseFloat(process.env.SEASON_SYNC_INTERVAL_MINUTES || '360');
+const SEASON_SYNC_END_PAD_DAYS = parseInt(process.env.SEASON_SYNC_END_PAD_DAYS || '30', 10);
+let scheduleExtrasReady = false; // schedule_game_changes + se_missing columns exist
+
+// ---------------------------------------------------------------------------
 // TOURNAMENT MODE - the same code, deployed a second time with
 // TOURNAMENT_MODE=true and pointed at the SAME database. In this mode the app:
 //   - syncs only the tournament dates (TOURNAMENT_START..TOURNAMENT_END,
@@ -220,6 +236,34 @@ async function ensureLogoColumns() {
     `);
   } catch (err) {
     console.error('[schedule-sync] Could not ensure logo columns exist:', err.message);
+  }
+}
+
+// Change history + "vanished from SportsEngine" markers used by the season sync. Additive and idempotent.
+async function ensureScheduleChangeTables() {
+  try {
+    await pool.query(`
+      ALTER TABLE schedule_games_cache
+        ADD COLUMN IF NOT EXISTS se_missing boolean NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS missing_since timestamptz;
+      CREATE TABLE IF NOT EXISTS schedule_game_changes (
+        id SERIAL PRIMARY KEY,
+        game_id TEXT NOT NULL,
+        detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        change_types TEXT NOT NULL,            -- comma list: time, location, teams, status, missing, returned
+        old_start_time TIMESTAMPTZ, new_start_time TIMESTAMPTZ,
+        old_location TEXT, new_location TEXT,
+        old_status TEXT, new_status TEXT,
+        home_team TEXT, away_team TEXT, division_id TEXT, program_name TEXT,
+        had_report BOOLEAN NOT NULL DEFAULT false,   -- a match report existed when the change was detected
+        had_flag TEXT                                -- forfeit/postponed/abandoned flag at that moment
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedule_game_changes_game ON schedule_game_changes (game_id);
+      CREATE INDEX IF NOT EXISTS idx_schedule_game_changes_when ON schedule_game_changes (detected_at DESC);
+    `);
+    scheduleExtrasReady = true;
+  } catch (err) {
+    console.error('[schedule-sync] Could not ensure change-tracking tables (sync continues without them):', err.message);
   }
 }
 
@@ -669,8 +713,44 @@ async function runScheduleSyncForRange(rangeFrom, rangeTo, opts = {}) {
   const games = await fetchGamesInRange(rangeFrom.toISOString(), effectiveRangeTo.toISOString());
   const pastGames = games.filter(g => g.startTime && new Date(g.startTime) <= syncHorizon);
 
+  // Change detection: compare against what we have stored BEFORE overwriting it.
+  if (opts.seenIds) for (const g of pastGames) opts.seenIds.add(g.eventId);
+  let existingById = new Map();
+  if (scheduleExtrasReady && pastGames.length) {
+    try {
+      const ids = pastGames.map(g => g.eventId);
+      const er = await pool.query(
+        `SELECT c.game_id, c.start_time, c.location_name, c.home_team_id, c.away_team_id, c.game_status, c.se_missing,
+                EXISTS (SELECT 1 FROM match_report_scores m WHERE m.game_id = c.game_id) AS has_report,
+                (SELECT f.reason FROM forfeit_flags f WHERE f.game_id = c.game_id) AS flag
+           FROM schedule_games_cache c WHERE c.game_id = ANY($1)`, [ids]);
+      existingById = new Map(er.rows.map(r => [r.game_id, r]));
+    } catch (err) { console.error('[schedule-sync] change lookup failed (continuing):', err.message); }
+  }
+  const sameInstant = (a, b) => (a ? new Date(a).getTime() : null) === (b ? new Date(b).getTime() : null);
+
   let syncedCount = 0;
   for (const g of pastGames) {
+    const old = existingById.get(g.eventId);
+    if (old) {
+      const types = [];
+      if (!sameInstant(old.start_time, g.startTime)) types.push('time');
+      if ((old.location_name || '') !== (g.locationName || '')) types.push('location');
+      if ((old.home_team_id || '') !== (g.homeTeamId || '') || (old.away_team_id || '') !== (g.awayTeamId || '')) types.push('teams');
+      // Only status changes that matter to the schedule (not the routine scheduled -> final)
+      if ((old.game_status || '') !== (g.gameStatus || '') && /postpon|cancel|forfeit|abandon|resched|suspend/i.test((old.game_status || '') + ' ' + (g.gameStatus || ''))) types.push('status');
+      if (old.se_missing) types.push('returned');
+      if (types.length) {
+        try {
+          await pool.query(
+            `INSERT INTO schedule_game_changes (game_id, change_types, old_start_time, new_start_time, old_location, new_location, old_status, new_status,
+               home_team, away_team, division_id, program_name, had_report, had_flag)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            [g.eventId, types.join(','), old.start_time, g.startTime, old.location_name, g.locationName, old.game_status, g.gameStatus,
+             g.homeTeam, g.awayTeam, g.divisionId, g.programName, !!old.has_report, old.flag || null]);
+        } catch (err) { console.error('[schedule-sync] could not record change:', err.message); }
+      }
+    }
     await pool.query(
       `INSERT INTO schedule_games_cache (game_id, start_time, division_id, gender, location_name, home_team, home_team_id, away_team, away_team_id, game_status, se_home_score, se_away_score, home_team_logo_url, away_team_logo_url, program_name, synced_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())
@@ -681,7 +761,7 @@ async function runScheduleSyncForRange(rangeFrom, rangeTo, opts = {}) {
          se_home_score = EXCLUDED.se_home_score, se_away_score = EXCLUDED.se_away_score,
          home_team_logo_url = EXCLUDED.home_team_logo_url, away_team_logo_url = EXCLUDED.away_team_logo_url,
          program_name = EXCLUDED.program_name,
-         synced_at = now()`,
+         synced_at = now()${scheduleExtrasReady ? ', se_missing = false, missing_since = NULL' : ''}`,
       [g.eventId, g.startTime, g.divisionId, g.gender, g.locationName, g.homeTeam, g.homeTeamId, g.awayTeam, g.awayTeamId, g.gameStatus, g.seHomeScore, g.seAwayScore, g.homeTeamLogoUrl, g.awayTeamLogoUrl, g.programName || null]
     );
     syncedCount++;
@@ -700,7 +780,7 @@ async function runAutomaticScheduleSync() {
     const now = new Date();
     const syncHorizon = getEndOfDayEasternPlus(now, RIBBON_SYNC_DAYS_FORWARD);
     const rangeFrom = new Date(now.getTime() - (RIBBON_SYNC_DAYS_BACK + 1) * 24 * 60 * 60 * 1000);
-    const result = await runScheduleSyncForRange(rangeFrom, syncHorizon);
+    const result = await runScheduleSyncForRange(rangeFrom, syncHorizon, { trackChanges: true });
     console.log(`[schedule-sync] Automatic sync: ${result.syncedCount} games synced, in ${Date.now() - startedAt}ms.`);
   } catch (err) {
     // Never let a failed automatic sync crash the server or block the next
@@ -733,6 +813,71 @@ async function runScheduleBackfill(fromDateStr) {
     cursor = chunkEnd;
   }
   console.log(`[schedule-backfill] Done: ${total} games upserted in ${Math.round((Date.now() - startedAt) / 1000)}s. You can remove SCHEDULE_BACKFILL_FROM now.`);
+}
+
+// Season sync: reads the WHOLE season window from SportsEngine (14-day chunks), upserts it, records changes,
+// and flags games that are no longer returned. Safe to run any time and as often as you like.
+let seasonSyncRunning = false;
+async function runSeasonSync(trigger = 'timer') {
+  if (!SEASON_SYNC_START || !SEASON_SYNC_END) return { skipped: 'SEASON_SYNC_START / SEASON_SYNC_END not set' };
+  if (seasonSyncRunning) return { skipped: 'already running' };
+  seasonSyncRunning = true;
+  const startedAt = new Date();
+  const seen = new Set();
+  let complete = true, total = 0;
+  try {
+    const nominalFrom = getEasternDayBounds(SEASON_SYNC_START).start;
+    const nominalTo = getEasternDayBounds(SEASON_SYNC_END).end;
+    const readFrom = new Date(nominalFrom.getTime() - 24 * 60 * 60 * 1000);
+    const readTo = new Date(nominalTo.getTime() + SEASON_SYNC_END_PAD_DAYS * 24 * 60 * 60 * 1000);
+    console.log(`[season-sync] (${trigger}) reading ${readFrom.toISOString()} .. ${readTo.toISOString()}`);
+    let cursor = readFrom;
+    while (cursor < readTo) {
+      const chunkEnd = new Date(Math.min(cursor.getTime() + 14 * 24 * 60 * 60 * 1000, readTo.getTime()));
+      try {
+        const r = await runScheduleSyncForRange(cursor, chunkEnd, { ignoreHorizon: true, trackChanges: true, seenIds: seen });
+        total += r.syncedCount;
+      } catch (err) {
+        complete = false;
+        console.error('[season-sync] chunk failed:', cursor.toISOString(), err.message);
+      }
+      cursor = chunkEnd;
+    }
+
+    // Games we hold for this season (inside the nominal dates) that SportsEngine did not return this time.
+    let missingMarked = 0, missingCleared = 0;
+    if (complete && scheduleExtrasReady) {
+      const pats = SEASON_SYNC_PROGRAMS.map(p => '%' + p.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%');
+      const known = await pool.query(
+        `SELECT game_id, start_time, location_name, game_status, home_team, away_team, division_id, program_name, se_missing,
+                EXISTS (SELECT 1 FROM match_report_scores m WHERE m.game_id = c.game_id) AS has_report,
+                (SELECT f.reason FROM forfeit_flags f WHERE f.game_id = c.game_id) AS flag
+           FROM schedule_games_cache c
+          WHERE start_time >= $1 AND start_time <= $2 AND LOWER(COALESCE(program_name,'')) LIKE ANY($3)`,
+        [nominalFrom.toISOString(), nominalTo.toISOString(), pats]);
+      const gone = known.rows.filter(r => !seen.has(r.game_id) && !r.se_missing);
+      // Safety valve: if SportsEngine suddenly returned far less than we hold, assume a bad read - change nothing.
+      if (known.rows.length >= 20 && gone.length > known.rows.length * 0.5) {
+        console.warn(`[season-sync] ${gone.length}/${known.rows.length} stored games missing from this read - treating it as a bad read, not flagging anything.`);
+      } else {
+        for (const r of gone) {
+          await pool.query('UPDATE schedule_games_cache SET se_missing = true, missing_since = now() WHERE game_id = $1', [r.game_id]);
+          await pool.query(
+            `INSERT INTO schedule_game_changes (game_id, change_types, old_start_time, old_location, old_status, home_team, away_team, division_id, program_name, had_report, had_flag)
+             VALUES ($1,'missing',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [r.game_id, r.start_time, r.location_name, r.game_status, r.home_team, r.away_team, r.division_id, r.program_name, !!r.has_report, r.flag || null]);
+          missingMarked++;
+        }
+      }
+    }
+    console.log(`[season-sync] Done in ${Math.round((Date.now() - startedAt.getTime()) / 1000)}s: ${total} games read, ${missingMarked} newly missing${complete ? '' : ' (incomplete read - missing check skipped)'}.`);
+    return { total, complete, missingMarked };
+  } catch (err) {
+    console.error('[season-sync] failed:', err.message);
+    return { error: err.message };
+  } finally {
+    seasonSyncRunning = false;
+  }
 }
 
 // Tournament mode's replacement for the rolling sync above: pulls every game
@@ -1943,7 +2088,7 @@ const server = http.createServer(async (req, res) => {
       // "report not in cache" merge below.
       const cacheResult = await pool.query(
         `SELECT * FROM schedule_games_cache WHERE start_time >= $1 AND start_time <= $2
-           AND LOWER(COALESCE(program_name, '')) = ANY($3)`,
+           AND LOWER(COALESCE(program_name, '')) = ANY($3)${scheduleExtrasReady ? ' AND NOT se_missing' : ''}`,
         [rangeFrom.toISOString(), rangeTo.toISOString(), seasonPrograms]);
       const exOther = await pool.query(
         `SELECT game_id FROM schedule_games_cache WHERE start_time >= $1 AND start_time <= $2
@@ -2079,6 +2224,13 @@ const server = http.createServer(async (req, res) => {
           officials_present: r.officials_present != null ? r.officials_present : null,
           crew_changes_needed: r.crew_changes_needed != null ? r.crew_changes_needed : null,
           is_forfeit: isForfeit,
+          // The game's CURRENT time on the SportsEngine schedule. For a game that already has a report, the row
+          // keeps the report's own date (when it was played); if the schedule has since moved the game to a
+          // different day, rescheduled_since_report is set so it can be reviewed (the report, cards and
+          // suspensions all stay exactly as submitted).
+          scheduled_start_time: currentStart || null,
+          rescheduled_since_report: !!(r.submitted_at && currentStart && r.game_date
+            && new Date(currentStart).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) !== new Date(r.game_date).toLocaleDateString('en-CA', { timeZone: 'America/New_York' })),
           previous_forfeit: isStaleForfeit ? { reason: rawForfeitInfo.reason, original_start_time: rawForfeitInfo.game_start_time } : null,
           forfeit_reason: forfeitReason, // 'forfeit' | 'postponed' | 'abandoned' | null
           // Free-text explanation - the only way this ever gets populated
@@ -2895,6 +3047,52 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // GET /api/schedule-changes?days=14&game_id=... - what the schedule syncs found changed in SportsEngine.
+  if (req.method === 'GET' && url.pathname === '/api/schedule-changes') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
+    try {
+      const days = Math.min(Math.max(parseInt(url.searchParams.get('days'), 10) || 14, 1), 365);
+      const gameId = url.searchParams.get('game_id');
+      const r = await pool.query(
+        `SELECT ch.*, EXISTS (SELECT 1 FROM match_report_scores m WHERE m.game_id = ch.game_id) AS has_report_now
+           FROM schedule_game_changes ch
+          WHERE ch.detected_at >= now() - ($1 || ' days')::interval ${gameId ? 'AND ch.game_id = $2' : ''}
+          ORDER BY ch.detected_at DESC LIMIT 1000`,
+        gameId ? [String(days), gameId] : [String(days)]);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ changes: r.rows, season: { start: SEASON_SYNC_START, end: SEASON_SYNC_END, intervalMinutes: SEASON_SYNC_INTERVAL_MINUTES } }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: err.message }));
+    }
+  }
+
+  // POST /api/season-sync/run - read the whole season from SportsEngine right now (runs in the background).
+  if (req.method === 'POST' && url.pathname === '/api/season-sync/run') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
+    if (!SEASON_SYNC_START || !SEASON_SYNC_END) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'SEASON_SYNC_START / SEASON_SYNC_END are not set on this deployment.' }));
+    }
+    if (seasonSyncRunning) { res.writeHead(409, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'A season sync is already running.' })); }
+    runSeasonSync('manual');
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ started: true }));
+  }
+
+  // GET /schedule-changes - page listing the changes above. Same auth gate as the main page.
+  if (req.method === 'GET' && url.pathname === '/schedule-changes') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(302, { Location: '/oauth/login' }); return res.end(); }
+    return fs.readFile(path.join(__dirname, 'schedule_changes.html'), 'utf8', (err, data) => {
+      if (err) { res.writeHead(404); return res.end('schedule_changes.html not found - make sure it is in the same folder as server.js'); }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(data);
+    });
+  }
+
   // GET /api/seasons - the seasons the admin console can switch between, plus the default.
   if (req.method === 'GET' && url.pathname === '/api/seasons') {
     const session = await getSession(cookies.admin_session);
@@ -3246,6 +3444,7 @@ server.listen(PORT, async () => {
   // background sync (moved here from the match-ribbon app) once immediately
   // so there's fresh data right away, then on the configured interval.
   await ensureLogoColumns();
+  await ensureScheduleChangeTables();
   await ensureSeManualEntryTable();
   await ensureScoreEditColumns();
   await ensureTeamKitsTable();
@@ -3263,5 +3462,10 @@ server.listen(PORT, async () => {
     if (process.env.SCHEDULE_BACKFILL_FROM) runScheduleBackfill(process.env.SCHEDULE_BACKFILL_FROM.trim());
     runAutomaticScheduleSync();
     setInterval(runAutomaticScheduleSync, RIBBON_SYNC_INTERVAL_MINUTES * 60 * 1000);
+    if (SEASON_SYNC_START && SEASON_SYNC_END) {
+      // First full read a minute after boot (the rolling sync above goes first), then several times a day.
+      setTimeout(() => runSeasonSync('startup'), 60 * 1000);
+      setInterval(() => runSeasonSync('timer'), SEASON_SYNC_INTERVAL_MINUTES * 60 * 1000);
+    }
   }
 });

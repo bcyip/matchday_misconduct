@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>USCCS Admin Console — Schedule Changes</title>
+  <style>
+    :root { --navy: #11213F; --gold: #E7C247; --bg: #F4F6FA; --border: #E1E5EC; --gray: #5A6472; --danger: #C0392B; }
+    body { font-family: -apple-system, sans-serif; background: var(--bg); margin: 0; color: #1a1a1a; }
+    header { background: var(--navy); color: var(--gold); padding: 14px 20px; font-weight: 700; font-size: 17px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    header a, header a:visited, header a:active { color: #6BC4E8; text-decoration: none; font-size: 13px; font-weight: 600; }
+    header a:hover { color: #fff; }
+    main { max-width: 1300px; margin: 0 auto; padding: 24px; }
+    .card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 18px; }
+    .muted { color: var(--gray); font-size: 13px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 14px; align-items: end; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field > label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--gray); }
+    .field select, .field input[type=text] { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13.5px; min-width: 150px; }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .seg button { padding: 8px 14px; font-size: 13px; border: 0; background: #fff; color: var(--gray); cursor: pointer; border-right: 1px solid var(--border); }
+    .seg button:last-child { border-right: 0; }
+    .seg button.on { background: var(--navy); color: #fff; font-weight: 700; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { padding: 7px 12px; font-size: 13px; border: 1px solid var(--border); border-radius: 16px; background: #fff; color: var(--gray); cursor: pointer; }
+    .chip.on { background: var(--navy); color: #fff; border-color: var(--navy); font-weight: 700; }
+    .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } main { padding: 14px; } }
+    h2 { margin: 0 0 4px; font-size: 18px; color: var(--navy); }
+    h3 { margin: 16px 0 0; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--gray); }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th { text-align: left; font-size: 11px; text-transform: uppercase; color: var(--gray); padding: 8px; border-bottom: 2px solid var(--border); white-space: nowrap; cursor: pointer; user-select: none; }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    th.sorted::after { content: ' ▼'; font-size: 9px; }
+    th.sorted.asc::after { content: ' ▲'; }
+    td { padding: 8px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+    td.rank { color: var(--gray); width: 28px; }
+    .sub { color: var(--gray); font-size: 12px; }
+    .pill { display: inline-block; min-width: 20px; text-align: center; padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 700; }
+    .yc { background: #FDF0DD; color: #8A6210; }
+    .rc { background: #FBEAE8; color: var(--danger); }
+    .zero { color: #B5BCC8; }
+    .pos { color: #1F7A4D; font-weight: 700; } .neg { color: var(--danger); font-weight: 700; }
+    .err-box { background: #FBEAE8; color: var(--danger); padding: 10px 14px; border-radius: 6px; font-size: 13px; }
+    .scroll { max-height: 46vh; overflow-y: auto; }
+    .scroll th { position: sticky; top: 0; background: #fff; }
+  </style>
+</head>
+<body>
+<header>
+  <span>USCCS Admin Console — Schedule Changes</span>
+  <span style="display:flex; align-items:center; gap:16px;">
+    <a href="/">Misconduct Review</a>
+    <a href="/match-reports">Match Reports</a>
+    <a href="/kits">Team Kits</a>
+    <a href="/stats">Stats</a>
+    <a href="/oauth/logout">Log out</a>
+  </span>
+</header>
+<main>
+  <div class="card">
+    <h2>Schedule changes found in SportsEngine</h2>
+    <p class="muted" id="intro">Every time the schedule is re-read, any game whose time, field, teams or postponed/cancelled status differs from what we had is recorded here. Nothing is ever deleted: match reports, cards and suspensions stay attached to the game.</p>
+    <div class="filters" style="margin-top:10px">
+      <div class="field"><label>Look back</label>
+        <select id="days"><option value="3">3 days</option><option value="14" selected>14 days</option><option value="60">60 days</option><option value="365">All season</option></select></div>
+      <div class="field"><label>Change</label>
+        <div class="chips" id="types"></div></div>
+      <div class="field"><label>Search</label><input type="text" id="q" placeholder="Team, game id…"></div>
+      <div class="field"><label>&nbsp;</label><button class="chip on" id="runBtn" style="cursor:pointer">Re-read the whole season now</button></div>
+    </div>
+    <div class="muted" id="runMsg" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <table>
+      <thead><tr><th>Detected (ET)</th><th>Game</th><th>Change</th><th>Was</th><th>Now</th><th>Existing data</th></tr></thead>
+      <tbody id="body"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script>
+const LABEL = { time: 'Rescheduled', location: 'Field changed', teams: 'Teams changed', status: 'Status', missing: 'Gone from SportsEngine', returned: 'Back on schedule' };
+const COLOR = { time: '#0B5FA5', location: '#5A6472', teams: '#7B3FA0', status: '#C0392B', missing: '#C0392B', returned: '#1E7B34' };
+let DATA = [], typeSel = 'ALL';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const et = v => v ? new Date(v).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+function render() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const rows = DATA.filter(r => (typeSel === 'ALL' || r.change_types.split(',').includes(typeSel))
+    && (!q || (r.home_team + ' ' + r.away_team + ' ' + r.game_id).toLowerCase().includes(q)));
+  document.getElementById('types').innerHTML = ['ALL', ...Object.keys(LABEL)].map(t =>
+    `<button class="chip${typeSel === t ? ' on' : ''}" data-t="${t}">${t === 'ALL' ? 'All' : LABEL[t]}</button>`).join('');
+  document.getElementById('body').innerHTML = rows.length ? rows.map(r => {
+    const types = r.change_types.split(',');
+    const pills = types.map(t => `<span class="pill" style="background:#EEF2F8;color:${COLOR[t] || '#333'}">${LABEL[t] || t}</span>`).join(' ');
+    const was = [types.includes('time') || types.includes('missing') ? et(r.old_start_time) : '', types.includes('location') ? esc(r.old_location || '—') : '', types.includes('status') ? esc(r.old_status || '—') : ''].filter(Boolean).join('<br>');
+    const now = [types.includes('time') ? et(r.new_start_time) : '', types.includes('location') ? esc(r.new_location || '—') : '', types.includes('status') ? esc(r.new_status || '—') : '', types.includes('missing') ? 'not on schedule' : ''].filter(Boolean).join('<br>');
+    const kept = [r.had_report || r.has_report_now ? '<b style="color:#1E7B34">Match report kept</b>' : '', r.had_flag ? esc(r.had_flag) + ' flag' + (types.includes('time') ? ' (now stale)' : '') : ''].filter(Boolean).join('<br>') || '<span class="muted">none</span>';
+    return `<tr><td>${et(r.detected_at)}</td><td>${esc(r.home_team)} vs ${esc(r.away_team)}<div class="sub">${esc(r.program_name || '')}</div></td><td>${pills}</td><td>${was}</td><td>${now}</td><td>${kept}</td></tr>`;
+  }).join('') : '<tr><td colspan="6" class="muted">No changes in this period.</td></tr>';
+}
+async function load() {
+  const r = await fetch('/api/schedule-changes?days=' + document.getElementById('days').value);
+  if (r.status === 401) { location.href = '/oauth/login'; return; }
+  const j = await r.json(); DATA = j.changes || [];
+  if (j.season && j.season.start) document.getElementById('intro').textContent += ` Whole-season read: ${j.season.start} to ${j.season.end}, every ${Math.round(j.season.intervalMinutes / 60 * 10) / 10} hours.`;
+  render();
+}
+document.getElementById('days').onchange = load;
+document.getElementById('q').oninput = render;
+document.getElementById('types').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { typeSel = b.dataset.t; render(); } };
+document.getElementById('runBtn').onclick = async () => {
+  const m = document.getElementById('runMsg'); m.textContent = 'Starting…';
+  const r = await fetch('/api/season-sync/run', { method: 'POST' }); const j = await r.json();
+  m.textContent = r.ok ? 'Reading the season from SportsEngine - this takes a minute or two. Reload this page afterwards to see changes.' : (j.error || 'Could not start.');
+};
+load();
+</script>
+</body>
+</html>
