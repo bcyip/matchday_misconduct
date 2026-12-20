@@ -282,6 +282,7 @@
   let selectedDivisionIds = new Set(); // multi-select state for the division filter
   let kitAssignments = {}; // game_id -> team_id -> { outfield_kit, gk_kit } (admin-set per game)
   let kitsByTeam = {}; // team_id -> { home|away|gk_primary|gk_secondary -> {jersey_color, shorts_color, socks_color, image_url} }
+  let INCLUDES_UPCOMING = false; // the selected season lists future games too (e.g. Spring 2027)
   let lastLoadedReports = []; // the most recent server response - "Only show games with a report" filters THIS client-side, no re-fetch
 
   async function loadFilterOptions() {
@@ -567,7 +568,7 @@
     document.getElementById('summaryStats').innerHTML = `
       <strong>${totalGames}</strong> total games &nbsp;·&nbsp;
       <strong>${usccsReport}</strong> USCCS report &nbsp;·&nbsp;
-      ${TOURNAMENT ? `<strong>${upcoming}</strong> upcoming &nbsp;·&nbsp;` : ''}
+      ${(TOURNAMENT || INCLUDES_UPCOMING) ? `<strong>${upcoming}</strong> upcoming &nbsp;·&nbsp;` : ''}
       <strong>${noReport}</strong> no USCCS report
     `;
   }
@@ -596,6 +597,11 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unknown error');
       lastLoadedReports = data.reports || [];
+      INCLUDES_UPCOMING = !!data.includes_upcoming;
+      const showSel0 = document.getElementById('reportStatusFilter');
+      const hasUp = !!showSel0.querySelector('option[value="upcoming"]');
+      if (INCLUDES_UPCOMING && !hasUp) showSel0.insertAdjacentHTML('beforeend', '<option value="upcoming">Upcoming</option>');
+      if (!INCLUDES_UPCOMING && !TOURNAMENT && hasUp) { showSel0.querySelector('option[value="upcoming"]').remove(); }
       kitsByTeam = data.kits_by_team || {};
       kitAssignments = data.kit_assignments || {};
       renderTournamentBar();

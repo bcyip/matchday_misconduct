@@ -1948,6 +1948,8 @@ const server = http.createServer(async (req, res) => {
       const seasonSel = seasonCtx.sel;
       const tourneyView = seasonCtx.currentTournament;
       const seasonPrograms = seasonSel ? seasonSel.programs.map(p => p.toLowerCase()) : [];
+      const futureSeason = !!(SEASON_SYNC_START && SEASON_SYNC_END && !tourneyView && seasonSel
+        && seasonSel.programs.some(p => SEASON_SYNC_PROGRAMS.some(n => p.toLowerCase().includes(n.toLowerCase()))));
       if (tourneyView) {
         // Current tournament: only the tournament dates, past AND future (every
         // scheduled game shows), whatever range was requested.
@@ -1972,6 +1974,13 @@ const server = http.createServer(async (req, res) => {
         // which only ever happens via the manual sync button below.
         const rangeToRaw = dateToParam ? getEasternDayBounds(dateToParam).end : now;
         rangeTo = rangeToRaw < endOfTodayEastern ? rangeToRaw : endOfTodayEastern;
+        // The season preloaded by the season sync (e.g. Spring 2027) shows the WHOLE season, future games
+        // included: from its first day (or the From date) to its last day plus the sync padding (or the To date).
+        if (futureSeason) {
+          rangeFrom = dateFromParam ? getEasternDayBounds(dateFromParam).start : getEasternDayBounds(SEASON_SYNC_START).start;
+          rangeTo = dateToParam ? getEasternDayBounds(dateToParam).end
+            : new Date(getEasternDayBounds(SEASON_SYNC_END).end.getTime() + SEASON_SYNC_END_PAD_DAYS * 24 * 60 * 60 * 1000);
+        }
       }
 
       // Existing submitted-report data for this range, keyed by game_id
@@ -2180,7 +2189,7 @@ const server = http.createServer(async (req, res) => {
         const dateB = b.game_date ? new Date(b.game_date).getTime() : -Infinity;
         if (dateA === dateB) return 0;
         // Season view: newest first. Tournament view: kickoff order within the day.
-        return (tourneyView || (seasonSel && seasonSel.tournament)) ? (dateA < dateB ? -1 : 1) : (dateA < dateB ? 1 : -1);
+        return (tourneyView || futureSeason || (seasonSel && seasonSel.tournament)) ? (dateA < dateB ? -1 : 1) : (dateA < dateB ? 1 : -1);
       });
 
       let reports = mergedRows.map(r => {
@@ -2286,7 +2295,7 @@ const server = http.createServer(async (req, res) => {
         console.error('[api/match-reports] Could not load kit assignments (continuing without):', aErr.message);
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ reports, kits_by_team: kitsByTeam, kit_assignments: kitAssignments }));
+      res.end(JSON.stringify({ reports, kits_by_team: kitsByTeam, kit_assignments: kitAssignments, includes_upcoming: futureSeason }));
     } catch (err) {
       console.error('[api/match-reports] Error:', err.message);
       res.writeHead(500, { 'Content-Type': 'application/json' });
