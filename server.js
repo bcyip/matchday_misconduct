@@ -892,6 +892,35 @@ async function runSeasonSync(trigger = 'timer') {
   }
 }
 
+// Manual re-read of specific dates (Eastern YYYY-MM-DD, inclusive): reads those days from SportsEngine, updates games that
+// changed (a game moved to one of these dates is updated in place, because SportsEngine keeps the same game id) and logs the
+// change. It never flags games as missing - only the full season read does that.
+async function runDateRangeSync(fromYmd, toYmd, trigger = 'manual-dates') {
+  if (seasonSyncRunning) return { skipped: 'already running' };
+  seasonSyncRunning = true;
+  const startedAt = Date.now();
+  try {
+    const readFrom = getEasternDayBounds(fromYmd).start, readTo = getEasternDayBounds(toYmd).end;
+    console.log(`[season-sync] (${trigger}) reading ${readFrom.toISOString()} .. ${readTo.toISOString()}`);
+    let cursor = readFrom, total = 0, complete = true;
+    while (cursor < readTo) {
+      const chunkEnd = new Date(Math.min(cursor.getTime() + 14 * 24 * 60 * 60 * 1000, readTo.getTime()));
+      try {
+        const r = await runScheduleSyncForRange(cursor, chunkEnd, { ignoreHorizon: true, trackChanges: true });
+        total += r.syncedCount;
+      } catch (err) { complete = false; console.error('[season-sync] chunk failed:', cursor.toISOString(), err.message); }
+      cursor = chunkEnd;
+    }
+    console.log(`[season-sync] Dates done in ${Math.round((Date.now() - startedAt) / 1000)}s: ${total} games read${complete ? '' : ' (some chunks failed)'}.`);
+    return { total, complete };
+  } catch (err) {
+    console.error('[season-sync] date read failed:', err.message);
+    return { error: err.message };
+  } finally {
+    seasonSyncRunning = false;
+  }
+}
+
 // Tournament mode's replacement for the rolling sync above: pulls every game
 // in the tournament window, past or future, then makes sure new tournament
 // teams have kits copied over from their season teams.
@@ -3101,6 +3130,23 @@ const server = http.createServer(async (req, res) => {
     runSeasonSync('manual');
     res.writeHead(202, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ started: true }));
+  }
+
+  // POST /api/season-sync/dates  {from, to}  (Eastern YYYY-MM-DD) - re-read just those days from SportsEngine now.
+  if (req.method === 'POST' && url.pathname === '/api/season-sync/dates') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    let from = '', to = '';
+    try { const j = JSON.parse(body || '{}'); from = String(j.from || '').trim(); to = String(j.to || j.from || '').trim(); } catch (e) {}
+    const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !isNaN(Date.parse(d + 'T12:00:00Z'));
+    if (!ok(from) || !ok(to) || to < from) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Pick a valid from date and to date.' })); }
+    if ((Date.parse(to) - Date.parse(from)) / 86400000 > 62) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Pick at most 62 days at a time (use the whole-season read for more).' })); }
+    if (seasonSyncRunning) { res.writeHead(409, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'A sync is already running - try again in a minute.' })); }
+    runDateRangeSync(from, to);
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ started: true, from, to }));
   }
 
   // GET /schedule-changes - page listing the changes above. Same auth gate as the main page.

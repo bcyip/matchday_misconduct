@@ -68,6 +68,13 @@
         <div class="chips" id="types"></div></div>
       <div class="field"><label>Search</label><input type="text" id="q" placeholder="Team, game id…"></div>
       <div class="field"><label>&nbsp;</label><button class="chip on" id="runBtn" style="cursor:pointer">Re-read the whole season now</button></div>
+      <div class="field"><label>Re-read specific dates</label>
+        <span style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap">
+          <input type="date" id="dFrom" title="From (Eastern)"> <span class="sub">to</span> <input type="date" id="dTo" title="To (Eastern)">
+          <button class="chip on" id="datesBtn" style="cursor:pointer">Re-read these dates</button>
+        </span>
+        <div class="sub" id="datesMsg" style="margin-top:4px">Use the date a game was moved TO (and the old date too if you like).</div>
+      </div>
     </div>
     <div class="muted" id="runMsg" style="margin-top:8px"></div>
   </div>
@@ -106,6 +113,15 @@ async function load() {
   if (j.season && j.season.start) document.getElementById('intro').textContent += ` Whole-season read: ${j.season.start} to ${j.season.end}, every ${Math.round(j.season.intervalMinutes / 60 * 10) / 10} hours.`;
   render();
 }
+document.getElementById('datesBtn').onclick = async () => {
+  const from = document.getElementById('dFrom').value, to = document.getElementById('dTo').value || from;
+  const m = document.getElementById('datesMsg');
+  if (!from) { m.textContent = 'Pick a date first.'; return; }
+  m.textContent = 'Starting…';
+  const r = await fetch('/api/season-sync/dates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to }) });
+  const j = await r.json().catch(() => ({}));
+  m.textContent = r.ok ? 'Reading ' + from + (to !== from ? ' to ' + to : '') + ' from SportsEngine - usually under a minute. Reload this page afterwards to see the change.' : (j.error || 'Could not start.');
+};
 document.getElementById('days').onchange = load;
 document.getElementById('q').oninput = render;
 document.getElementById('types').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { typeSel = b.dataset.t; render(); } };
