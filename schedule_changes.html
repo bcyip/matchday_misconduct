@@ -50,8 +50,8 @@
 <header>
   <span>USCCS Admin Console — Schedule Changes</span>
   <span style="display:flex; align-items:center; gap:16px;">
-    <a href="/">Misconduct Review</a>
-    <a href="/match-reports">Match Reports</a>
+    <a href="/misconduct">Misconduct Review</a>
+    <a href="/">Match Reports</a>
     <a href="/kits">Team Kits</a>
     <a href="/stats">Stats</a>
     <a href="/oauth/logout">Log out</a>
@@ -114,14 +114,39 @@ async function load() {
   if (j.season && j.season.start) document.getElementById('intro').textContent += ` Whole-season read: ${j.season.start} to ${j.season.end}, every ${Math.round(j.season.intervalMinutes / 60 * 10) / 10} hours.`;
   render();
 }
+function gameLine(g){ const t = g.start ? new Date(g.start).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '?';
+  return esc((g.home||'?')+' vs '+(g.away||'?'))+' <span class="sub">('+t+' ET'+(g.was?', was '+new Date(g.was).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'')+')</span>'; }
+function reportHtml(r){
+  if(!r || !r.note) return '';
+  let n; try{ n = JSON.parse(r.note); }catch(e){ return ''; }
+  const c = n.counts||{}; const un = Math.max((r.games_read||0)-(c.changed||0)-(c.added||0),0);
+  let o = 'SportsEngine returned <b>'+(r.games_read||0)+'</b> games for these dates: <b>'+(c.changed||0)+'</b> changed, <b>'+(c.added||0)+'</b> new to us, '+un+' unchanged. <b>'+(c.missing||0)+'</b> games we held for these dates are no longer in SportsEngine.';
+  const list=(t,arr,col)=> arr&&arr.length ? '<div style="margin-top:4px"><b style="color:'+col+'">'+t+'</b><ul style="margin:2px 0 0 18px;padding:0">'+arr.map(g=>'<li>'+gameLine(g)+(g.types?' - '+esc(g.types):'')+'</li>').join('')+'</ul></div>' : '';
+  o += list('Changed',n.changed,'#0B5FA5')+list('New (not seen before - possibly a moved game that got a new id)',n.added,'#8A6210')+list('No longer in SportsEngine',n.missing,'#C0392B');
+  if(n.note) o += '<div style="margin-top:4px;color:#B42318">'+esc(n.note)+'</div>';
+  return o;
+}
 document.getElementById('datesBtn').onclick = async () => {
   const from = document.getElementById('dFrom').value, to = document.getElementById('dTo').value || from;
   const m = document.getElementById('datesMsg');
   if (!from) { m.textContent = 'Pick a date first.'; return; }
   m.textContent = 'Starting…';
+  const t0 = Date.now() - 2000;
   const r = await fetch('/api/season-sync/dates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to }) });
   const j = await r.json().catch(() => ({}));
-  m.textContent = r.ok ? 'Reading ' + from + (to !== from ? ' to ' + to : '') + ' from SportsEngine - usually under a minute. Reload this page afterwards to see the change.' : (j.error || 'Could not start.');
+  if (!r.ok) { m.textContent = j.error || 'Could not start.'; return; }
+  m.textContent = 'Reading ' + from + (to !== from ? ' to ' + to : '') + ' from SportsEngine…';
+  for (let i = 0; i < 60; i++) {
+    await new Promise(res => setTimeout(res, 3000));
+    try {
+      const s = await (await fetch('/api/season-sync/status', {cache:'no-store'})).json();
+      if (!s.running && s.dates && new Date(s.dates.finished_at).getTime() >= t0) {
+        m.innerHTML = s.dates.error ? '<span style="color:#B42318">Failed: '+esc(s.dates.error)+'</span>' : reportHtml(s.dates) || 'Done.';
+        load(); loadSync(); return;
+      }
+    } catch(e) {}
+  }
+  m.textContent = 'Still running - check "Last dates re-read" above in a minute.';
 };
 function ago(t){ if(!t) return ''; const m=Math.round((Date.now()-new Date(t).getTime())/60000); if(m<1) return 'just now'; if(m<60) return m+' min ago'; const hh=Math.round(m/60); if(hh<48) return hh+' h ago'; return Math.round(hh/24)+' days ago'; }
 function stamp(t){ return new Date(t).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}); }
@@ -135,6 +160,7 @@ async function loadSync(){
   try{
     const r = await fetch('/api/season-sync/status', {cache:'no-store'}); const j = await r.json();
     document.getElementById('syncInfo').innerHTML = runLine('Last whole-season read', j.season)+'<br>'+runLine('Last dates re-read', j.dates)
+      +(j.dates&&j.dates.note?'<div style="margin-top:4px">'+reportHtml(j.dates)+'</div>':'')
       +(j.running?'<br><b style="color:#8A6210">A read is running now…</b>':'')
       +(j.intervalMinutes?'<br><span class="sub">Automatic whole-season read every '+Math.round(j.intervalMinutes/60*10)/10+' h.</span>':'');
   }catch(e){ document.getElementById('syncInfo').textContent=''; }

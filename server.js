@@ -253,10 +253,10 @@ async function ensureLogoColumns() {
 
 // Change history + "vanished from SportsEngine" markers used by the season sync. Additive and idempotent.
 // Remember when each read ran (shown on the Schedule Changes page). Best effort - never breaks a sync.
-async function logSyncRun(kind, trigger, from, to, startedAt, gamesRead, complete, error) {
+async function logSyncRun(kind, trigger, from, to, startedAt, gamesRead, complete, error, note) {
   try {
-    await pool.query('INSERT INTO schedule_sync_runs (kind, trigger, range_from, range_to, started_at, games_read, complete, error) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-      [kind, trigger, from, to, startedAt, gamesRead == null ? null : gamesRead, complete == null ? null : !!complete, error || null]);
+    await pool.query('INSERT INTO schedule_sync_runs (kind, trigger, range_from, range_to, started_at, games_read, complete, error, note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+      [kind, trigger, from, to, startedAt, gamesRead == null ? null : gamesRead, complete == null ? null : !!complete, error || null, note ? JSON.stringify(note) : null]);
   } catch (e) { console.warn('[season-sync] could not log run:', e.message); }
 }
 async function ensureScheduleChangeTables() {
@@ -284,8 +284,9 @@ async function ensureScheduleChangeTables() {
         kind TEXT NOT NULL,                    -- 'season' (whole-season read) or 'dates' (specific dates read by hand)
         trigger TEXT, range_from TEXT, range_to TEXT,
         started_at TIMESTAMPTZ NOT NULL, finished_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        games_read INTEGER, complete BOOLEAN, error TEXT
+        games_read INTEGER, complete BOOLEAN, error TEXT, note TEXT
       );
+      ALTER TABLE schedule_sync_runs ADD COLUMN IF NOT EXISTS note TEXT;
     `);
     scheduleExtrasReady = true;
   } catch (err) {
@@ -758,6 +759,8 @@ async function runScheduleSyncForRange(rangeFrom, rangeTo, opts = {}) {
   let syncedCount = 0;
   for (const g of pastGames) {
     const old = existingById.get(g.eventId);
+    const brief = { id: g.eventId, home: g.homeTeam, away: g.awayTeam, start: g.startTime };
+    if (opts.stats && !old) opts.stats.added.push(brief);
     if (old) {
       const types = [];
       if (!sameInstant(old.start_time, g.startTime)) types.push('time');
@@ -766,6 +769,7 @@ async function runScheduleSyncForRange(rangeFrom, rangeTo, opts = {}) {
       // Only status changes that matter to the schedule (not the routine scheduled -> final)
       if ((old.game_status || '') !== (g.gameStatus || '') && /postpon|cancel|forfeit|abandon|resched|suspend/i.test((old.game_status || '') + ' ' + (g.gameStatus || ''))) types.push('status');
       if (old.se_missing) types.push('returned');
+      if (types.length && opts.stats) opts.stats.changed.push({ ...brief, types: types.join(','), was: old.start_time });
       if (types.length) {
         try {
           await pool.query(
@@ -915,20 +919,49 @@ async function runDateRangeSync(fromYmd, toYmd, trigger = 'manual-dates') {
   if (seasonSyncRunning) return { skipped: 'already running' };
   seasonSyncRunning = true;
   const startedAt = Date.now();
+  const stats = { added: [], changed: [], missing: [], note: null };
   try {
     const readFrom = getEasternDayBounds(fromYmd).start, readTo = getEasternDayBounds(toYmd).end;
     console.log(`[season-sync] (${trigger}) reading ${readFrom.toISOString()} .. ${readTo.toISOString()}`);
     let cursor = readFrom, total = 0, complete = true;
+    const seen = new Set();
     while (cursor < readTo) {
       const chunkEnd = new Date(Math.min(cursor.getTime() + 14 * 24 * 60 * 60 * 1000, readTo.getTime()));
       try {
-        const r = await runScheduleSyncForRange(cursor, chunkEnd, { ignoreHorizon: true, trackChanges: true });
+        const r = await runScheduleSyncForRange(cursor, chunkEnd, { ignoreHorizon: true, trackChanges: true, seenIds: seen, stats });
         total += r.syncedCount;
       } catch (err) { complete = false; console.error('[season-sync] chunk failed:', cursor.toISOString(), err.message); }
       cursor = chunkEnd;
     }
-    console.log(`[season-sync] Dates done in ${Math.round((Date.now() - startedAt) / 1000)}s: ${total} games read${complete ? '' : ' (some chunks failed)'}.`);
-    await logSyncRun('dates', trigger, fromYmd, toYmd, new Date(startedAt), total, complete, null);
+    // Games we hold inside these dates that SportsEngine no longer returns (e.g. the game was moved away,
+    // or SportsEngine gave it a new id). Same program filter and bad-read guard as the whole-season read.
+    if (complete && scheduleExtrasReady) {
+      const pats = SEASON_SYNC_PROGRAMS.map(p => '%' + p.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%');
+      const known = await pool.query(
+        `SELECT game_id, start_time, location_name, game_status, home_team, away_team, division_id, program_name, se_missing,
+                EXISTS (SELECT 1 FROM match_report_scores m WHERE m.game_id = c.game_id) AS has_report,
+                (SELECT f.reason FROM forfeit_flags f WHERE f.game_id = c.game_id) AS flag
+           FROM schedule_games_cache c
+          WHERE start_time >= $1 AND start_time <= $2 AND LOWER(COALESCE(program_name,'')) LIKE ANY($3)`,
+        [readFrom.toISOString(), readTo.toISOString(), pats]);
+      const gone = known.rows.filter(r => !seen.has(r.game_id) && !r.se_missing);
+      if (known.rows.length >= 20 && gone.length > known.rows.length * 0.5) {
+        stats.note = 'SportsEngine returned far fewer games than we hold for these dates, so nothing was flagged as gone.';
+      } else {
+        for (const r of gone) {
+          await pool.query('UPDATE schedule_games_cache SET se_missing = true, missing_since = now() WHERE game_id = $1', [r.game_id]);
+          await pool.query(
+            `INSERT INTO schedule_game_changes (game_id, change_types, old_start_time, old_location, old_status, home_team, away_team, division_id, program_name, had_report, had_flag)
+             VALUES ($1,'missing',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [r.game_id, r.start_time, r.location_name, r.game_status, r.home_team, r.away_team, r.division_id, r.program_name, !!r.has_report, r.flag || null]);
+          stats.missing.push({ id: r.game_id, home: r.home_team, away: r.away_team, start: r.start_time });
+        }
+      }
+    }
+    console.log(`[season-sync] Dates done in ${Math.round((Date.now() - startedAt) / 1000)}s: ${total} games read, ${stats.changed.length} changed, ${stats.added.length} new, ${stats.missing.length} gone${complete ? '' : ' (some chunks failed)'}.`);
+    const report = { changed: stats.changed.slice(0, 15), added: stats.added.slice(0, 15), missing: stats.missing.slice(0, 15),
+      counts: { changed: stats.changed.length, added: stats.added.length, missing: stats.missing.length }, note: stats.note };
+    await logSyncRun('dates', trigger, fromYmd, toYmd, new Date(startedAt), total, complete, null, report);
     return { total, complete };
   } catch (err) {
     console.error('[season-sync] date read failed:', err.message);
@@ -1480,7 +1513,7 @@ function kitStoragePathFromUrl(url) {
   return i === -1 ? null : url.slice(i + marker.length);
 }
 
-const HTML_FILE = path.join(__dirname, 'index.html');
+const HTML_FILE = path.join(__dirname, 'misconduct.html');
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -3155,7 +3188,7 @@ const server = http.createServer(async (req, res) => {
     const session = await getSession(cookies.admin_session);
     if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
     try {
-      const q = (kind) => pool.query('SELECT kind, trigger, range_from, range_to, started_at, finished_at, games_read, complete, error FROM schedule_sync_runs WHERE kind = $1 ORDER BY id DESC LIMIT 1', [kind]);
+      const q = (kind) => pool.query('SELECT kind, trigger, range_from, range_to, started_at, finished_at, games_read, complete, error, note FROM schedule_sync_runs WHERE kind = $1 ORDER BY id DESC LIMIT 1', [kind]);
       const recent = await pool.query('SELECT kind, trigger, range_from, range_to, finished_at, games_read, complete, error FROM schedule_sync_runs ORDER BY id DESC LIMIT 8');
       const [season, dates] = await Promise.all([q('season'), q('dates')]);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -3445,8 +3478,8 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // GET / — the main page. Requires a valid session; redirects to login if not.
-  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+  // GET /misconduct — the misconduct review list (this used to be the home page at /).
+  if (req.method === 'GET' && url.pathname === '/misconduct') {
     const session = await getSession(cookies.admin_session);
     if (!session) {
       res.writeHead(302, { Location: '/oauth/login' });
@@ -3455,7 +3488,7 @@ const server = http.createServer(async (req, res) => {
     fs.readFile(HTML_FILE, 'utf8', (err, data) => {
       if (err) {
         res.writeHead(404);
-        return res.end('index.html not found — make sure it is in the same folder as server.js');
+        return res.end('misconduct.html not found — make sure it is in the same folder as server.js');
       }
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(TOURNAMENT_MODE ? injectTournamentConfig(data) : data);
@@ -3500,9 +3533,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // GET /match-reports — running list of submitted match reports. Same
-  // auth gate as the main page.
-  if (req.method === 'GET' && url.pathname === '/match-reports') {
+  // GET / (home page) and /match-reports — running list of submitted match reports. Same
+  // auth gate as the main page. The misconduct list now lives at /misconduct.
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/match-reports')) {
     const session = await getSession(cookies.admin_session);
     if (!session) {
       res.writeHead(302, { Location: '/oauth/login' });
