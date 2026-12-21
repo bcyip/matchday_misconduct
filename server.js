@@ -252,6 +252,13 @@ async function ensureLogoColumns() {
 }
 
 // Change history + "vanished from SportsEngine" markers used by the season sync. Additive and idempotent.
+// Remember when each read ran (shown on the Schedule Changes page). Best effort - never breaks a sync.
+async function logSyncRun(kind, trigger, from, to, startedAt, gamesRead, complete, error) {
+  try {
+    await pool.query('INSERT INTO schedule_sync_runs (kind, trigger, range_from, range_to, started_at, games_read, complete, error) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      [kind, trigger, from, to, startedAt, gamesRead == null ? null : gamesRead, complete == null ? null : !!complete, error || null]);
+  } catch (e) { console.warn('[season-sync] could not log run:', e.message); }
+}
 async function ensureScheduleChangeTables() {
   try {
     await pool.query(`
@@ -272,6 +279,13 @@ async function ensureScheduleChangeTables() {
       );
       CREATE INDEX IF NOT EXISTS idx_schedule_game_changes_game ON schedule_game_changes (game_id);
       CREATE INDEX IF NOT EXISTS idx_schedule_game_changes_when ON schedule_game_changes (detected_at DESC);
+      CREATE TABLE IF NOT EXISTS schedule_sync_runs (
+        id SERIAL PRIMARY KEY,
+        kind TEXT NOT NULL,                    -- 'season' (whole-season read) or 'dates' (specific dates read by hand)
+        trigger TEXT, range_from TEXT, range_to TEXT,
+        started_at TIMESTAMPTZ NOT NULL, finished_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        games_read INTEGER, complete BOOLEAN, error TEXT
+      );
     `);
     scheduleExtrasReady = true;
   } catch (err) {
@@ -883,9 +897,11 @@ async function runSeasonSync(trigger = 'timer') {
       }
     }
     console.log(`[season-sync] Done in ${Math.round((Date.now() - startedAt.getTime()) / 1000)}s: ${total} games read, ${missingMarked} newly missing${complete ? '' : ' (incomplete read - missing check skipped)'}.`);
+    await logSyncRun('season', trigger, SEASON_SYNC_START, SEASON_SYNC_END, startedAt, total, complete, null);
     return { total, complete, missingMarked };
   } catch (err) {
     console.error('[season-sync] failed:', err.message);
+    await logSyncRun('season', trigger, SEASON_SYNC_START, SEASON_SYNC_END, startedAt, total, false, err.message);
     return { error: err.message };
   } finally {
     seasonSyncRunning = false;
@@ -912,9 +928,11 @@ async function runDateRangeSync(fromYmd, toYmd, trigger = 'manual-dates') {
       cursor = chunkEnd;
     }
     console.log(`[season-sync] Dates done in ${Math.round((Date.now() - startedAt) / 1000)}s: ${total} games read${complete ? '' : ' (some chunks failed)'}.`);
+    await logSyncRun('dates', trigger, fromYmd, toYmd, new Date(startedAt), total, complete, null);
     return { total, complete };
   } catch (err) {
     console.error('[season-sync] date read failed:', err.message);
+    await logSyncRun('dates', trigger, fromYmd, toYmd, new Date(startedAt), null, false, err.message);
     return { error: err.message };
   } finally {
     seasonSyncRunning = false;
@@ -3130,6 +3148,22 @@ const server = http.createServer(async (req, res) => {
     runSeasonSync('manual');
     res.writeHead(202, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ started: true }));
+  }
+
+  // GET /api/season-sync/status - when the whole season and specific dates were last read, plus the latest few runs.
+  if (req.method === 'GET' && url.pathname === '/api/season-sync/status') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
+    try {
+      const q = (kind) => pool.query('SELECT kind, trigger, range_from, range_to, started_at, finished_at, games_read, complete, error FROM schedule_sync_runs WHERE kind = $1 ORDER BY id DESC LIMIT 1', [kind]);
+      const recent = await pool.query('SELECT kind, trigger, range_from, range_to, finished_at, games_read, complete, error FROM schedule_sync_runs ORDER BY id DESC LIMIT 8');
+      const [season, dates] = await Promise.all([q('season'), q('dates')]);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ running: seasonSyncRunning, intervalMinutes: SEASON_SYNC_INTERVAL_MINUTES, season: season.rows[0] || null, dates: dates.rows[0] || null, recent: recent.rows }));
+    } catch (err) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ running: seasonSyncRunning, season: null, dates: null, recent: [], note: 'No runs recorded yet.' }));
+    }
   }
 
   // POST /api/season-sync/dates  {from, to}  (Eastern YYYY-MM-DD) - re-read just those days from SportsEngine now.

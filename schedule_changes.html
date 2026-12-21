@@ -68,6 +68,7 @@
         <div class="chips" id="types"></div></div>
       <div class="field"><label>Search</label><input type="text" id="q" placeholder="Team, game id…"></div>
       <div class="field"><label>&nbsp;</label><button class="chip on" id="runBtn" style="cursor:pointer">Re-read the whole season now</button></div>
+      <div class="field" style="flex-basis:100%"><div class="sub" id="syncInfo">Loading sync history…</div></div>
       <div class="field"><label>Re-read specific dates</label>
         <span style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap">
           <input type="date" id="dFrom" title="From (Eastern)"> <span class="sub">to</span> <input type="date" id="dTo" title="To (Eastern)">
@@ -122,6 +123,22 @@ document.getElementById('datesBtn').onclick = async () => {
   const j = await r.json().catch(() => ({}));
   m.textContent = r.ok ? 'Reading ' + from + (to !== from ? ' to ' + to : '') + ' from SportsEngine - usually under a minute. Reload this page afterwards to see the change.' : (j.error || 'Could not start.');
 };
+function ago(t){ if(!t) return ''; const m=Math.round((Date.now()-new Date(t).getTime())/60000); if(m<1) return 'just now'; if(m<60) return m+' min ago'; const hh=Math.round(m/60); if(hh<48) return hh+' h ago'; return Math.round(hh/24)+' days ago'; }
+function stamp(t){ return new Date(t).toLocaleString([], {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}); }
+function runLine(label, r){
+  if(!r) return '<b>'+label+':</b> not recorded yet';
+  return '<b>'+label+':</b> '+stamp(r.finished_at)+' ('+ago(r.finished_at)+')'+(r.kind==='dates'?' for '+r.range_from+(r.range_to!==r.range_from?' to '+r.range_to:''):'')
+    +(r.games_read!=null?', '+r.games_read+' games read':'')+(r.error?' - <span style="color:#B42318">failed: '+r.error+'</span>':(r.complete===false?' - <span style="color:#B42318">incomplete</span>':''))
+    +' <span class="sub">('+(r.trigger==='timer'?'automatic':'by hand')+')</span>';
+}
+async function loadSync(){
+  try{
+    const r = await fetch('/api/season-sync/status', {cache:'no-store'}); const j = await r.json();
+    document.getElementById('syncInfo').innerHTML = runLine('Last whole-season read', j.season)+'<br>'+runLine('Last dates re-read', j.dates)
+      +(j.running?'<br><b style="color:#8A6210">A read is running now…</b>':'')
+      +(j.intervalMinutes?'<br><span class="sub">Automatic whole-season read every '+Math.round(j.intervalMinutes/60*10)/10+' h.</span>':'');
+  }catch(e){ document.getElementById('syncInfo').textContent=''; }
+}
 document.getElementById('days').onchange = load;
 document.getElementById('q').oninput = render;
 document.getElementById('types').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { typeSel = b.dataset.t; render(); } };
@@ -131,6 +148,8 @@ document.getElementById('runBtn').onclick = async () => {
   m.textContent = r.ok ? 'Reading the season from SportsEngine - this takes a minute or two. Reload this page afterwards to see changes.' : (j.error || 'Could not start.');
 };
 load();
+loadSync();
+setInterval(loadSync, 30000);
 </script>
 </body>
 </html>
