@@ -204,6 +204,18 @@ const DIVISION_LOOKUP = {
   '6a0c982c98c2fd79027c1c4f': { name: 'SoCal', gender: 'Women', conference: 'West' },
   '6a0c982c8a5826dcee7f909e': { name: 'SoCal II', gender: 'Women', conference: 'West' },
   '6a4e9b6a80132600f016fa7f': { name: 'Southwest', gender: 'Women', conference: 'Central' },
+  // Spring 2027 West conference divisions
+  '6b2755cf14bf12b00dd8c364': { name: 'Washington', gender: 'Men', conference: 'West' },
+  '6b2755cf80c3e5a881d8c0e2': { name: 'Oregon', gender: 'Men', conference: 'West' },
+  '6b25fdfe8f8b76a007e37277': { name: 'NorCal North Bay', gender: 'Men', conference: 'West' },
+  '6b25fdfe41b7826c238aa8c6': { name: 'NorCal South Bay', gender: 'Men', conference: 'West' },
+  '6b27663565bfdfa8e9ab35a8': { name: 'SoCal Coast', gender: 'Men', conference: 'West' },
+  '6b27663575f4229a901c63cb': { name: 'SoCal Metro', gender: 'Men', conference: 'West' },
+  '6b2766351cbdc80acb2b7258': { name: 'SoCal San Diego', gender: 'Men', conference: 'West' },
+  '6b27420744c6736bb4ed64aa': { name: 'NorCal North Bay', gender: 'Women', conference: 'West' },
+  '6b2742078c5fb4f4ee8aa288': { name: 'NorCal South Bay', gender: 'Women', conference: 'West' },
+  '6b276705698625972dd8c427': { name: 'SoCal Coast', gender: 'Women', conference: 'West' },
+  '6b276705f1264348bb8aa2d5': { name: 'SoCal South Coast', gender: 'Women', conference: 'West' },
   // Not yet in this table at all - no SportsEngine division_id known for
   // these three, mentioned in the provided conference mapping but never
   // seen in any team/division export so far:
