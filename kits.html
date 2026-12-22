@@ -29,7 +29,7 @@
     .team-name { font-weight: 700; font-size: 15px; color: var(--navy); }
     .badge { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 10px; background: #FDF0DD; color: #8A6210; }
     .badge.ok { background: #E3F4EA; color: var(--ok); }
-    .stream-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+    .stream-row { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; flex-wrap: wrap; }
     .stream-row label { font-size: 12px; color: var(--muted, #55657F); text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
     .stream-row input { flex: 1 1 320px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
     .kit-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
@@ -212,12 +212,12 @@
           <span class="muted">${escapeHtml([t.division_name, t.gender, t.conference].filter(Boolean).join(' · '))}</span>
           <span class="badge ${n === 4 ? 'ok' : ''}">${n}/4 kits set</span>
         </div>
-        <div class="kit-row">${KIT_TYPES.map(kt => kitTileHtml(t, kt)).join('')}</div>
         <div class="stream-row">
           <label for="ls_${escapeHtml(t.team_id)}">Livestream link</label>
           <input type="url" id="ls_${escapeHtml(t.team_id)}" value="${escapeHtml(t.livestream_url || '')}" placeholder="https://… (YouTube, Twitch, Facebook, etc.)" onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveStream('${escapeHtml(t.team_id)}', this)" />
           <span class="status-line" id="lsStatus_${escapeHtml(t.team_id)}" style="margin:0;"></span>
         </div>
+        <div class="kit-row">${KIT_TYPES.map(kt => kitTileHtml(t, kt)).join('')}</div>
       </div>`;
     }).join('') : '<p class="muted">No teams match these filters.</p>';
   }
