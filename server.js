@@ -287,6 +287,11 @@ async function ensureScheduleChangeTables() {
         games_read INTEGER, complete BOOLEAN, error TEXT, note TEXT
       );
       ALTER TABLE schedule_sync_runs ADD COLUMN IF NOT EXISTS note TEXT;
+      CREATE TABLE IF NOT EXISTS team_rosters (
+        team_id TEXT NOT NULL, profile_id TEXT NOT NULL, name TEXT NOT NULL, jersey TEXT, status TEXT,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (team_id, profile_id)
+      );
     `);
     scheduleExtrasReady = true;
   } catch (err) {
@@ -915,6 +920,62 @@ async function runSeasonSync(trigger = 'timer') {
 // Manual re-read of specific dates (Eastern YYYY-MM-DD, inclusive): reads those days from SportsEngine, updates games that
 // changed (a game moved to one of these dates is updated in place, because SportsEngine keeps the same game id) and logs the
 // change. It never flags games as missing - only the full season read does that.
+
+// ---------- Rosters (public Rosters tab) ----------
+// Reads each season team's player list from SportsEngine into team_rosters. Slow-moving data, so it runs a couple of
+// times a day (ROSTER_SYNC_INTERVAL_MINUTES, default 720) and on demand from the Schedule Changes page.
+const ROSTER_SYNC_INTERVAL_MINUTES = Math.max(30, parseInt(process.env.ROSTER_SYNC_INTERVAL_MINUTES || '720', 10) || 720);
+let rosterSyncRunning = false;
+async function runRosterSync(trigger = 'timer') {
+  if (rosterSyncRunning) return { skipped: 'already running' };
+  if (!SEASON_SYNC_START || !SEASON_SYNC_END) return { skipped: 'SEASON_SYNC_START / SEASON_SYNC_END not set' };
+  rosterSyncRunning = true;
+  const startedAt = new Date();
+  let teamsRead = 0, players = 0, failed = 0, total = 0;
+  try {
+    await ensureScheduleChangeTables();
+    const from = new Date(getEasternDayBounds(SEASON_SYNC_START).start.getTime() - 24 * 3600e3), to = new Date(getEasternDayBounds(SEASON_SYNC_END).end.getTime() + SEASON_SYNC_END_PAD_DAYS * 24 * 3600e3);
+    const pats = SEASON_SYNC_PROGRAMS.map(p => '%' + p.toLowerCase().replace(/[\\%_]/g, '\\$&') + '%');
+    const ids = (await pool.query(
+      `SELECT DISTINCT tid FROM (
+         SELECT home_team_id AS tid FROM schedule_games_cache WHERE start_time >= $1 AND start_time <= $2 AND LOWER(COALESCE(program_name,'')) LIKE ANY($3) AND NOT COALESCE(se_missing,false)
+         UNION ALL
+         SELECT away_team_id FROM schedule_games_cache WHERE start_time >= $1 AND start_time <= $2 AND LOWER(COALESCE(program_name,'')) LIKE ANY($3) AND NOT COALESCE(se_missing,false)) x
+       WHERE tid IS NOT NULL`, [from, to, pats])).rows.map(r => r.tid);
+    total = ids.length;
+    console.log(`[roster-sync] (${trigger}) reading ${total} teams`);
+    for (const id of ids) {
+      try {
+        const data = await callSeGraphQLWithRetry(`query Team($id: String!) { team(id: $id) { id players { firstName lastName jerseyNumber profileId rosterStatus } } }`, { id });
+        const team = data && data.team;
+        if (!team) { failed++; continue; }
+        const rows = (team.players || []).filter(x => x && x.profileId != null && (x.firstName || x.lastName));
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query('DELETE FROM team_rosters WHERE team_id = $1', [id]);
+          for (const x of rows) {
+            await client.query(
+              `INSERT INTO team_rosters (team_id, profile_id, name, jersey, status) VALUES ($1,$2,$3,$4,$5)
+               ON CONFLICT (team_id, profile_id) DO UPDATE SET name = EXCLUDED.name, jersey = EXCLUDED.jersey, status = EXCLUDED.status, synced_at = now()`,
+              [id, String(x.profileId), ((x.firstName || '') + ' ' + (x.lastName || '')).trim(), x.jerseyNumber == null || x.jerseyNumber === '' ? null : String(x.jerseyNumber), x.rosterStatus || null]);
+          }
+          await client.query('COMMIT');
+        } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+        teamsRead++; players += rows.length;
+      } catch (err) { failed++; console.warn('[roster-sync] team', id, 'failed:', err.message); }
+      await seSleep(250);
+    }
+    console.log(`[roster-sync] Done in ${Math.round((Date.now() - startedAt.getTime()) / 1000)}s: ${teamsRead}/${total} teams, ${players} players, ${failed} failed.`);
+    await logSyncRun('rosters', trigger, null, null, startedAt, players, failed === 0, failed ? failed + ' of ' + total + ' teams could not be read' : null, { teams: teamsRead, of: total, failed });
+    return { teams: teamsRead, players, failed };
+  } catch (err) {
+    console.error('[roster-sync] failed:', err.message);
+    await logSyncRun('rosters', trigger, null, null, startedAt, players, false, err.message);
+    return { error: err.message };
+  } finally { rosterSyncRunning = false; }
+}
+
 async function runDateRangeSync(fromYmd, toYmd, trigger = 'manual-dates') {
   if (seasonSyncRunning) return { skipped: 'already running' };
   seasonSyncRunning = true;
@@ -3183,6 +3244,16 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ started: true }));
   }
 
+  // POST /api/rosters/sync - read every season team's roster from SportsEngine now (runs in the background).
+  if (req.method === 'POST' && url.pathname === '/api/rosters/sync') {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
+    if (rosterSyncRunning) { res.writeHead(409, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'A roster read is already running.' })); }
+    runRosterSync('manual');
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ started: true }));
+  }
+
   // GET /api/season-sync/status - when the whole season and specific dates were last read, plus the latest few runs.
   if (req.method === 'GET' && url.pathname === '/api/season-sync/status') {
     const session = await getSession(cookies.admin_session);
@@ -3190,9 +3261,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const q = (kind) => pool.query('SELECT kind, trigger, range_from, range_to, started_at, finished_at, games_read, complete, error, note FROM schedule_sync_runs WHERE kind = $1 ORDER BY id DESC LIMIT 1', [kind]);
       const recent = await pool.query('SELECT kind, trigger, range_from, range_to, finished_at, games_read, complete, error FROM schedule_sync_runs ORDER BY id DESC LIMIT 8');
-      const [season, dates] = await Promise.all([q('season'), q('dates')]);
+      const [season, dates, rosters] = await Promise.all([q('season'), q('dates'), q('rosters')]);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify({ running: seasonSyncRunning, intervalMinutes: SEASON_SYNC_INTERVAL_MINUTES, season: season.rows[0] || null, dates: dates.rows[0] || null, recent: recent.rows }));
+      return res.end(JSON.stringify({ running: seasonSyncRunning, rosterRunning: rosterSyncRunning, intervalMinutes: SEASON_SYNC_INTERVAL_MINUTES, season: season.rows[0] || null, dates: dates.rows[0] || null, rosters: rosters.rows[0] || null, recent: recent.rows }));
     } catch (err) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ running: seasonSyncRunning, season: null, dates: null, recent: [], note: 'No runs recorded yet.' }));
@@ -3600,6 +3671,9 @@ server.listen(PORT, async () => {
       // First full read a minute after boot (the rolling sync above goes first), then several times a day.
       setTimeout(() => runSeasonSync('startup'), 60 * 1000);
       setInterval(() => runSeasonSync('timer'), SEASON_SYNC_INTERVAL_MINUTES * 60 * 1000);
+      // Rosters: first read a few minutes after boot (after the schedule has been read), then twice a day.
+      setTimeout(() => runRosterSync('startup'), 4 * 60 * 1000);
+      setInterval(() => runRosterSync('timer'), ROSTER_SYNC_INTERVAL_MINUTES * 60 * 1000);
     }
   }
 });

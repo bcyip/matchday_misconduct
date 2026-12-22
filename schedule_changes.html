@@ -77,6 +77,7 @@
         <div class="sub" id="datesMsg" style="margin-top:4px">Use the date a game was moved TO (and the old date too if you like).</div>
       </div>
     </div>
+    <div style="margin-top:8px"><button class="chip" id="rosBtn" style="cursor:pointer">Refresh team rosters</button> <span class="sub" id="rosMsg">Rosters for the public Rosters tab are read from SportsEngine automatically twice a day.</span></div>
     <div class="muted" id="runMsg" style="margin-top:8px"></div>
   </div>
   <div class="card">
@@ -156,11 +157,17 @@ function runLine(label, r){
     +(r.games_read!=null?', '+r.games_read+' games read':'')+(r.error?' - <span style="color:#B42318">failed: '+r.error+'</span>':(r.complete===false?' - <span style="color:#B42318">incomplete</span>':''))
     +' <span class="sub">('+(r.trigger==='timer'?'automatic':'by hand')+')</span>';
 }
+function rosLine(r){ if(!r) return '<b>Last roster read:</b> not recorded yet'; let n=null; try{ n=JSON.parse(r.note||'null'); }catch(e){}
+  return '<b>Last roster read:</b> '+stamp(r.finished_at)+' ('+ago(r.finished_at)+')'+(n?', '+n.teams+' of '+n.of+' teams':'')+(r.games_read!=null?', '+r.games_read+' players':'')+(r.error?' - <span style="color:#B42318">'+esc(r.error)+'</span>':'')+' <span class="sub">('+(r.trigger==='manual'?'by hand':'automatic')+')</span>'; }
+document.getElementById('rosBtn').onclick = async () => { const m=document.getElementById('rosMsg'); m.textContent='Starting…';
+  const r = await fetch('/api/rosters/sync',{method:'POST'}); const j = await r.json().catch(()=>({}));
+  m.textContent = r.ok ? 'Reading rosters from SportsEngine - this takes a few minutes. The line above updates when it finishes.' : (j.error||'Could not start.'); setTimeout(loadSync, 4000); };
 async function loadSync(){
   try{
     const r = await fetch('/api/season-sync/status', {cache:'no-store'}); const j = await r.json();
     document.getElementById('syncInfo').innerHTML = runLine('Last whole-season read', j.season)+'<br>'+runLine('Last dates re-read', j.dates)
       +(j.dates&&j.dates.note?'<div style="margin-top:4px">'+reportHtml(j.dates)+'</div>':'')
+      +'<br>'+rosLine(j.rosters)+(j.rosterRunning?' <b style="color:#8A6210">reading now…</b>':'')
       +(j.running?'<br><b style="color:#8A6210">A read is running now…</b>':'')
       +(j.intervalMinutes?'<br><span class="sub">Automatic whole-season read every '+Math.round(j.intervalMinutes/60*10)/10+' h.</span>':'');
   }catch(e){ document.getElementById('syncInfo').textContent=''; }
