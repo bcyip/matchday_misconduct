@@ -10,6 +10,7 @@
     header { background: var(--navy); color: var(--gold); padding: 14px 20px; font-weight: 700; font-size: 17px; display: flex; align-items: center; justify-content: space-between; }
     header a, header a:visited, header a:active { color: #6BC4E8; text-decoration: none; font-size: 13px; font-weight: 600; }
     header a:hover { color: #fff; }
+    header a.active { color: #fff; border-bottom: 2px solid #E8C244; padding-bottom: 2px; }
     main { max-width: 1250px; margin: 0 auto; padding: 24px; }
     .card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 18px; }
     .muted { color: var(--gray); font-size: 13px; }
@@ -71,11 +72,16 @@
 <header>
   USCCS Admin Console — Team Data
   <span style="display:flex; align-items:center; gap:16px;">
-    <a href="/misconduct">Misconduct Review</a>
     <a href="/">Match Reports</a>
+    <a href="/misconduct">Misconduct Review</a>
+    <a href="/kits" class="active" aria-current="page">Team Data</a>
+    <a href="/stats">Stats</a>
+    <a href="/schedule-changes">Schedule Changes</a>
+    <a href="/tournament" id="tournamentNavLink" style="display:none;">Tournament Setup</a>
     <a href="/oauth/logout">Log out</a>
   </span>
 </header>
+<script>if(window.TOURNAMENT_CONFIG){var _t=document.getElementById("tournamentNavLink");if(_t)_t.style.display="";}</script>
 <main>
   <div class="card">
     <div class="filters">

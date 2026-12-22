@@ -3303,7 +3303,7 @@ const server = http.createServer(async (req, res) => {
     return fs.readFile(path.join(__dirname, 'schedule_changes.html'), 'utf8', (err, data) => {
       if (err) { res.writeHead(404); return res.end('schedule_changes.html not found - make sure it is in the same folder as server.js'); }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(data);
+      res.end(TOURNAMENT_MODE ? injectTournamentConfig(data) : data);
     });
   }
 
@@ -3590,7 +3590,7 @@ const server = http.createServer(async (req, res) => {
         return res.end('kits.html not found — make sure it is in the same folder as server.js');
       }
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end(data);
+      res.end(TOURNAMENT_MODE ? injectTournamentConfig(data) : data);
     });
     return;
   }
@@ -3645,7 +3645,7 @@ const server = http.createServer(async (req, res) => {
         return res.end('stats.html not found — make sure it is in the same folder as server.js');
       }
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end(data);
+      res.end(TOURNAMENT_MODE ? injectTournamentConfig(data) : data);
     });
     return;
   }

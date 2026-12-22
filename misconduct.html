@@ -14,6 +14,7 @@
     header { background: var(--navy); color: var(--gold); padding: 14px 24px; font-weight: 700; font-size: 17px; display: flex; justify-content: space-between; align-items: center; }
     header a, header a:visited, header a:active { color: #6BC4E8; text-decoration: none; font-size: 13px; font-weight: 600; }
     header a:hover { color: #fff; }
+    header a.active { color: #fff; border-bottom: 2px solid #E8C244; padding-bottom: 2px; }
     header .who { color: #fff; font-size: 13px; font-weight: 400; }
     header .who a, header .who a:visited { color: var(--blue); margin-left: 12px; text-decoration: none; }
     main { max-width: 1100px; margin: 0 auto; padding: 24px; }
@@ -56,6 +57,7 @@
   USCCS Admin Console — Misconduct Review
   <span style="display:flex; align-items:center; gap:16px;">
     <a href="/">Match Reports</a>
+    <a href="/misconduct" class="active" aria-current="page">Misconduct Review</a>
     <a href="/kits">Team Data</a>
     <a href="/stats">Stats</a>
     <a href="/schedule-changes">Schedule Changes</a>
@@ -63,6 +65,7 @@
     <span class="who" id="whoDisplay"></span>
   </span>
 </header>
+<script>if(window.TOURNAMENT_CONFIG){var _t=document.getElementById("tournamentNavLink");if(_t)_t.style.display="";}</script>
 
 <main>
   <div class="card">
