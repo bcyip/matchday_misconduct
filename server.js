@@ -1115,6 +1115,15 @@ async function ensureTeamKitsTable() {
         ADD COLUMN IF NOT EXISTS shorts_image_url TEXT,
         ADD COLUMN IF NOT EXISTS socks_image_url TEXT
     `);
+    // One livestream link per team (shown on the public team page). Kept by team id, so it carries across seasons.
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS team_livestreams (
+        team_id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_by TEXT
+      )
+    `);
   } catch (err) {
     console.error('[kits] Could not ensure team_kits table exists:', err.message);
   }
@@ -3320,6 +3329,40 @@ const server = http.createServer(async (req, res) => {
 
   // GET /api/kits - every team (full league list + anything in the schedule
   // cache) with its four kits, for the Kits page.
+  // PUT /api/team-livestream/<teamId>  {url}  - set (or clear, with an empty url) a team's livestream link.
+  const streamMatch = url.pathname.match(/^\/api\/team-livestream\/([^/]+)$/);
+  if (req.method === 'PUT' && streamMatch) {
+    const session = await getSession(cookies.admin_session);
+    if (!session) { res.writeHead(401, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'Not logged in' })); }
+    try {
+      const teamId = decodeURIComponent(streamMatch[1]).slice(0, 80);
+      const payload = await readJsonBody(req, 4 * 1024);
+      let link = String(payload.url == null ? '' : payload.url).trim();
+      if (!link) {
+        await pool.query('DELETE FROM team_livestreams WHERE team_id = $1', [teamId]);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, url: '' }));
+      }
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(link)) link = 'https://' + link; // allow pasting "youtube.com/..." without the scheme
+      let parsed;
+      try { parsed = new URL(link); } catch (e) { parsed = null; }
+      if (!parsed || parsed.protocol !== 'https:' || !parsed.hostname.includes('.') || link.length > 500) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Enter a full https:// link (up to 500 characters).' }));
+      }
+      await pool.query(
+        `INSERT INTO team_livestreams (team_id, url, updated_by) VALUES ($1, $2, $3)
+         ON CONFLICT (team_id) DO UPDATE SET url = EXCLUDED.url, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+        [teamId, parsed.toString(), session.name || null]);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: true, url: parsed.toString() }));
+    } catch (err) {
+      console.error('[api/team-livestream PUT] Error:', err.message);
+      res.writeHead(err.statusCode || 500, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ error: err.message }));
+    }
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/kits') {
     const session = await getSession(cookies.admin_session);
     if (!session) {
@@ -3348,6 +3391,8 @@ const server = http.createServer(async (req, res) => {
         byTeam.set(t.team_id, t);
       }
       const kits = groupKitRows(kitRows.rows);
+      const streamRows = await pool.query('SELECT team_id, url FROM team_livestreams').catch(() => ({ rows: [] }));
+      const streams = new Map(streamRows.rows.map(r => [r.team_id, r.url]));
       const teams = [...byTeam.values()]
         .filter(t => !OZARK_KIT_EXCLUDED_DIVISIONS.includes(t.division_id))
         .map(t => {
@@ -3360,6 +3405,7 @@ const server = http.createServer(async (req, res) => {
             conference: info ? info.conference : null,
             gender: t.gender || (info && info.gender) || null,
             kits: kits[t.team_id] || {},
+            livestream_url: streams.get(t.team_id) || '',
           };
         })
         .sort((a, b) => (a.team_name || '').localeCompare(b.team_name || ''));

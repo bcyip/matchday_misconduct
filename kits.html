@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>USCCS Admin Console — Team Kits</title>
+  <title>USCCS Admin Console — Team Data</title>
   <style>
     :root { --navy: #11213F; --gold: #E7C247; --bg: #F4F6FA; --border: #E1E5EC; --gray: #5A6472; --danger: #C0392B; --ok: #1E7A46; }
     body { font-family: -apple-system, sans-serif; background: var(--bg); margin: 0; color: #1a1a1a; }
@@ -29,6 +29,9 @@
     .team-name { font-weight: 700; font-size: 15px; color: var(--navy); }
     .badge { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 10px; background: #FDF0DD; color: #8A6210; }
     .badge.ok { background: #E3F4EA; color: var(--ok); }
+    .stream-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+    .stream-row label { font-size: 12px; color: var(--muted, #55657F); text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
+    .stream-row input { flex: 1 1 320px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; font: inherit; }
     .kit-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
     .kit-tile { border: 1px solid var(--border); border-radius: 8px; padding: 8px; text-align: center; background: var(--bg); }
     .kit-tile .kit-label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--gray); margin-bottom: 4px; }
@@ -66,7 +69,7 @@
 </head>
 <body>
 <header>
-  USCCS Admin Console — Team Kits
+  USCCS Admin Console — Team Data
   <span style="display:flex; align-items:center; gap:16px;">
     <a href="/misconduct">Misconduct Review</a>
     <a href="/">Match Reports</a>
@@ -87,6 +90,8 @@
           <option value="incomplete">Missing kit info</option>
           <option value="partial">Partially set</option>
           <option value="none">Nothing set</option>
+          <option value="nostream">No livestream link</option>
+          <option value="stream">Has livestream link</option>
           <option value="complete">Complete</option>
         </select></div>
     </div>
@@ -193,10 +198,12 @@
         || (show === 'complete' && teamKitCount(t) === 4)
         || (show === 'incomplete' && teamKitCount(t) !== 4)
         || (show === 'partial' && teamKitCount(t) !== 4 && teamHasAnyKitInfo(t))
-        || (show === 'none' && !teamHasAnyKitInfo(t))));
+        || (show === 'none' && !teamHasAnyKitInfo(t))
+        || (show === 'nostream' && !t.livestream_url)
+        || (show === 'stream' && !!t.livestream_url)));
     const completeTotal = teams.filter(t => teamKitCount(t) === 4).length;
     document.getElementById('summaryLine').textContent =
-      `${list.length} of ${teams.length} teams shown · ${completeTotal} teams have all 4 kits fully set · ${teams.filter(t => teamKitCount(t) !== 4 && teamHasAnyKitInfo(t)).length} partially set.`;
+      `${list.length} of ${teams.length} teams shown · ${completeTotal} teams have all 4 kits fully set · ${teams.filter(t => teamKitCount(t) !== 4 && teamHasAnyKitInfo(t)).length} partially set · ${teams.filter(t => t.livestream_url).length} have a livestream link.`;
     document.getElementById('teamsBox').innerHTML = list.length ? list.map(t => {
       const n = teamKitCount(t);
       return `<div class="team-card">
@@ -206,6 +213,11 @@
           <span class="badge ${n === 4 ? 'ok' : ''}">${n}/4 kits set</span>
         </div>
         <div class="kit-row">${KIT_TYPES.map(kt => kitTileHtml(t, kt)).join('')}</div>
+        <div class="stream-row">
+          <label for="ls_${escapeHtml(t.team_id)}">Livestream link</label>
+          <input type="url" id="ls_${escapeHtml(t.team_id)}" value="${escapeHtml(t.livestream_url || '')}" placeholder="https://… (YouTube, Twitch, Facebook, etc.)" onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveStream('${escapeHtml(t.team_id)}', this)" />
+          <span class="status-line" id="lsStatus_${escapeHtml(t.team_id)}" style="margin:0;"></span>
+        </div>
       </div>`;
     }).join('') : '<p class="muted">No teams match these filters.</p>';
   }
@@ -278,6 +290,25 @@
     const sw = document.getElementById('sw_' + key);
     sw.className = 'swatch' + (c ? '' : ' none');
     sw.style.background = c || '';
+  }
+
+  async function saveStream(teamId, input) {
+    const t = findTeam(teamId); if (!t) return;
+    const val = input.value.trim();
+    if (val === (t.livestream_url || '')) return; // unchanged
+    const st = document.getElementById('lsStatus_' + teamId);
+    st.style.color = ''; st.textContent = 'Saving…';
+    try {
+      const resp = await fetch('/api/team-livestream/' + encodeURIComponent(teamId), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: val }) });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || 'Could not save');
+      t.livestream_url = data.url || '';
+      input.value = t.livestream_url;
+      st.style.color = 'var(--ok, #1e7a46)'; st.textContent = t.livestream_url ? 'Saved' : 'Cleared';
+      setTimeout(() => { if (st.textContent === 'Saved' || st.textContent === 'Cleared') st.textContent = ''; }, 2500);
+    } catch (e) {
+      st.style.color = 'var(--danger, #b42318)'; st.textContent = e.message;
+    }
   }
 
   function openEdit(teamId, kitType) {
